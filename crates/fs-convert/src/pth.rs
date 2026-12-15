@@ -325,7 +325,7 @@ pub fn f16_to_f32_pub(h: u16) -> f32 {
     f16_to_f32(h)
 }
 
-fn f16_to_f32(h: u16) -> f32 {
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
     let sign = u32::from(h >> 15) << 31;
     let exp = u32::from((h >> 10) & 0x1f);
     let man = u32::from(h & 0x3ff);
@@ -348,8 +348,8 @@ fn f16_to_f32(h: u16) -> f32 {
 }
 
 /// Load every tensor of a `.pth` state dict. A checkpoint that wraps the
-/// weights (`{"params": …}` / `{"params_ema": …}`) is unwrapped; `params_ema`
-/// wins when both exist, as in Real-ESRGAN's own loader.
+/// weights (`{"params_ema": …}`, `{"params": …}`, `{"state_dict": …}`,
+/// `{"model": …}`) is unwrapped.
 pub fn load(path: &Path) -> Result<BTreeMap<String, Tensor>> {
     let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut zip =
@@ -373,10 +373,14 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, Tensor>> {
         other => bail!("expected a dict, got {other:?}"),
     };
     let mut top = dict(root)?;
-    let wrapped = ["params_ema", "params"].iter().find_map(|k| {
-        top.iter()
-            .position(|(key, _)| matches!(key, V::Str(s) if s == k))
-    });
+    // Training checkpoints nest the weights; `params_ema` wins, as in
+    // Real-ESRGAN's own loader.
+    let wrapped = ["params_ema", "params", "state_dict", "model"]
+        .iter()
+        .find_map(|k| {
+            top.iter()
+                .position(|(key, v)| matches!((key, v), (V::Str(s), V::Dict(_)) if s == k))
+        });
     let entries = match wrapped {
         Some(at) => dict(top.swap_remove(at).1)?,
         None => top,

@@ -92,6 +92,10 @@ fn decode_plan(info: &MediaInfo, rate: Rational, fmt: FrameFormat) -> DecodePlan
         frame_format: fmt,
         color: info.video.color.clone(),
         seek_base_s: fs_media::mux::video_offset(info),
+        trim_start_s: 0.0,
+        frame_limit: None,
+        crop: None,
+        stabilize: None,
     }
 }
 
@@ -149,6 +153,7 @@ fn probe_analyze_and_frame_exact_seek() {
         &HwDecode::None,
         conform,
         Some(10.0),
+        None,
     );
     let out = Command::new(&ff)
         .args(a.as_slice())

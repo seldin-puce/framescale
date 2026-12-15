@@ -50,14 +50,20 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 
 | Stage | What it does |
 |---|---|
-| **Deinterlace** | Motion-adaptive BWDIF, at the same or double frame rate. |
+| **Deinterlace** | Motion-adaptive BWDIF, at the same or double frame rate. The app points it out when a clip is interlaced. |
+| **Stabilize** | Removes camera shake with vid.stab: one pass measures the camera's motion, then the render follows a smoothed path. Light, medium or strong. |
 | **Denoise** | NAFNet for camera noise in live action; Real-CUGAN for anime and line art. Four strength levels. |
-| **Upscale** | ×2 or ×4 with Real-ESRGAN models for live action and anime. General v3 (the default) is fast and has a noise-removal slider; x4+ is the heaviest, and runs its ×2 sibling at ×2. |
+| **Upscale** | ×2, ×3 or ×4, or to a target size (1080p, 1440p, 4K) that the picture fills while keeping its shape: a 4:3 clip at 4K is 2880×2160. Real-ESRGAN models for live action and anime, or your own (see [Models](#models)). General v3 (the default) is fast and has a noise-removal slider; x4+ is the heaviest, and runs its ×2 sibling at ×2. |
 | **Face Fix** | Finds faces (YuNet) and restores them with CodeFormer, with a fidelity slider. CodeFormer (189 MB, non-commercial license) isn't in the installer: the app downloads it the first time you turn Face Fix on. |
-| **Interpolate** | ×2, ×3 or ×4 frame rate with RIFE. Frames are held, not morphed, across detected scene cuts. |
+| **Interpolate** | RIFE, by ×2, ×3 or ×4, to a target rate (30, 50, 60 or 120 fps, e.g. 24 → 60; NTSC clips get 59.94), or as slow motion (2×, 4× or 8× slower, without the sound). Frames are held, not morphed, across detected scene cuts. |
 
 **Workflow**
 
+- **Presets**: Restore VHS, Make it 4K, Smooth 60 fps, Anime to 4K and Slow
+  motion, plus your own. The pipeline and output settings are remembered
+  between launches.
+- **Trim and crop**: render only part of a clip, and detect and cut off black
+  bars (letterbox or pillarbox) so they aren't upscaled.
 - **Live preview**: render 2 seconds of your exact pipeline on the GPU, with a
   progress bar and time remaining, then play it back in a split or
   side-by-side view. Scrub the source to choose the scene.
@@ -70,6 +76,8 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 - **Eco mode**: cap GPU load to a fixed duty cycle or hold a target
   temperature.
 - Desktop notifications when a render finishes, and one-click open or reveal.
+- **Updates**: off unless you turn them on (the app asks once). Then it checks
+  GitHub once a day and installs a new release with one click.
 
 **Output quality**
 
@@ -89,7 +97,14 @@ download is pinned by URL and SHA-256 in
 [`third_party/manifest.toml`](third_party/manifest.toml). Models without an
 official ncnn export are converted at build time from the official PyTorch
 weights. The checkpoint's pickle is interpreted with an allow-list and never
-executed ([`xtask/src/pth.rs`](xtask/src/pth.rs)).
+executed ([`crates/fs-convert/src/pth.rs`](crates/fs-convert/src/pth.rs)).
+
+**Your own models.** Upscale → **Import a model…** takes ESRGAN (RRDBNet,
+including the "old" layout) and Compact (SRVGGNetCompact) upscalers as `.pth`
+or `.safetensors`, such as many on [OpenModelDB](https://openmodeldb.info).
+They're converted to ncnn with the same reader, so nothing in the file runs.
+Other architectures (SwinIR, HAT, SPAN, DAT…) are refused with a clear
+message.
 
 | Stage | Model | License |
 |---|---|---|
@@ -339,6 +354,7 @@ framescale/
 │   ├── fs-proc            child-process supervision
 │   ├── fs-journal         SQLite job journal
 │   ├── fs-core            job runner, previews, before/after comparison
+│   ├── fs-convert         PyTorch checkpoint → ncnn conversion (bundled and imported models)
 │   ├── fs-engine          ncnn backend (C++ bridge, custom Vulkan layers), tiler
 │   └── fs-worker          the per-job render process
 ├── packages/ipc-types/    generated TypeScript types
@@ -350,7 +366,11 @@ framescale/
 ## Privacy
 
 Your videos never leave your computer. FrameScale has no accounts, does no
-cloud processing and collects no analytics.
+cloud processing and collects no analytics. It goes online only when you ask:
+to download CodeFormer for Face Fix, and to check for updates (once a day if
+you turned that on, or when you click **Check for updates**). An update check
+fetches the newest release's `latest.json` from GitHub and sends nothing about
+you or your videos.
 
 ## Contributing
 

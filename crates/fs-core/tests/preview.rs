@@ -75,6 +75,7 @@ async fn preview_and_thumbnail() {
     let m = |id: &str| ModelRef {
         id: id.into(),
         path: None,
+        native_scale: None,
     };
     let pipeline = PipelineSpec {
         stages: vec![
@@ -89,11 +90,12 @@ async fn preview_and_thumbnail() {
                 scene_threshold: 10.0,
             },
         ],
+        ..Default::default()
     };
     let root = dir.join("previews");
     let seen = std::sync::Mutex::new(Vec::<PreviewProgress>::new());
     let record = |p: PreviewProgress| seen.lock().expect("lock").push(p);
-    let r = preview::render(&tools, &sdr, 2.0, 2.0, &pipeline, &root, &record)
+    let r = preview::render(&tools, &sdr, 2.0, 2.0, &pipeline, None, &root, &record)
         .await
         .expect("preview");
     eprintln!("{r:?}");
@@ -119,7 +121,7 @@ async fn preview_and_thumbnail() {
     assert!(std::fs::metadata(&first).expect("jpeg").len() > 1000);
 
     // Near the end: the window is clamped so a full 2 s still renders.
-    let late = preview::render(&tools, &sdr, 5.9, 2.0, &pipeline, &root, &|_| {})
+    let late = preview::render(&tools, &sdr, 5.9, 2.0, &pipeline, None, &root, &|_| {})
         .await
         .expect("late");
     assert_eq!(late.before_frames, 48);
@@ -130,8 +132,9 @@ async fn preview_and_thumbnail() {
             scale: 2,
             denoise: None,
         }],
+        ..Default::default()
     };
-    let h = preview::render(&tools, &hdr, 0.0, 2.0, &up, &root, &|_| {})
+    let h = preview::render(&tools, &hdr, 0.0, 2.0, &up, None, &root, &|_| {})
         .await
         .expect("hdr preview");
     assert!(h.tone_mapped);
@@ -150,8 +153,9 @@ async fn preview_and_thumbnail() {
                 denoise: None,
             },
         ],
+        ..Default::default()
     };
-    let d = preview::render(&tools, &sdr, 1.0, 0.5, &dn, &root, &|_| {})
+    let d = preview::render(&tools, &sdr, 1.0, 0.5, &dn, None, &root, &|_| {})
         .await
         .expect("denoise preview");
     assert_eq!(
@@ -180,15 +184,16 @@ async fn preview_and_thumbnail() {
                 scene_threshold: 10.0,
             },
         ],
+        ..Default::default()
     };
-    let n = preview::render(&tools, &sdr, 1.0, 0.5, &newer, &root, &|_| {})
+    let n = preview::render(&tools, &sdr, 1.0, 0.5, &newer, None, &root, &|_| {})
         .await
         .expect("newer models preview");
     assert_eq!((n.width, n.height), (640, 360));
     assert_eq!(n.after_frames, n.before_frames * 2, "×2 interpolation");
 
     // A single-frame "still" (shown first while the full 2 s renders).
-    let still = preview::render(&tools, &sdr, 3.0, 0.0, &up, &root, &|_| {})
+    let still = preview::render(&tools, &sdr, 3.0, 0.0, &up, None, &root, &|_| {})
         .await
         .expect("still");
     assert_eq!((still.before_frames, still.after_frames), (1, 1));
@@ -320,9 +325,16 @@ async fn compare_session_streams_aligned_frames() {
             .unwrap_or(-1)
     };
 
-    let s = CompareSession::open(&ffmpeg, &ffprobe, &src, &out, 4000)
-        .await
-        .expect("open");
+    let s = CompareSession::open(
+        &ffmpeg,
+        &ffprobe,
+        &src,
+        &out,
+        fs_core::compare::SourceView::default(),
+        4000,
+    )
+    .await
+    .expect("open");
     let i = s.info.clone();
     assert_eq!((i.width, i.height), (640, 360), "capped to the output size");
     assert_eq!((i.output_width, i.source_width), (640, 320));

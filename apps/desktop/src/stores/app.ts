@@ -1,6 +1,8 @@
 import type {
   Container,
+  Crop,
   EcoMode,
+  FrameRate,
   JobEvent,
   JobId,
   JobProgress,
@@ -9,30 +11,49 @@ import type {
   MediaInfo,
   ModelStatus,
   DownloadProgress,
+  OutputSize,
+  PipelineSpec,
   PreviewProgress,
   PreviewResult,
   StageConfig,
   StageKind,
+  Trim,
   VideoCodec,
 } from "@framescale/ipc-types";
 import { create } from "zustand";
-import { backend, isCmdError, type HardwareInfo } from "@/ipc";
+import { backend, isCmdError, type Capabilities, type CustomModel, type HardwareInfo, type UpdateInfo } from "@/ipc";
 import { outputPathFor } from "@/lib/format";
+import { loadPresets, savePresets, type Preset } from "@/lib/presets";
 import { supportNudge } from "@/lib/support";
 
 /* ------------------------------------------------------------------------- */
 /* Pipeline model (UI-side); converted to the Rust `PipelineSpec` on submit.  */
 /* ------------------------------------------------------------------------- */
 
+export type SizePreset = "1080p" | "1440p" | "4k";
+
+/** Target sizes: the picture is fitted inside, keeping its shape. */
+export const SIZE_PRESETS: Record<SizePreset, OutputSize & { label: string }> = {
+  "1080p": { width: 1920, height: 1080, label: "1080p" },
+  "1440p": { width: 2560, height: 1440, label: "1440p" },
+  "4k": { width: 3840, height: 2160, label: "4K" },
+};
+
 export interface StageState {
   enabled: boolean;
   model: string;
-  scale: 2 | 4;
+  scale: 2 | 3 | 4;
+  /** Upscale to fit a size instead of by `scale`. */
+  size: SizePreset | null;
   /** Upscale with Real-ESRGAN General v3: noise removal 0–1 (blends its two checkpoints). */
   denoise: number;
   strength: 0 | 1 | 2 | 3;
   fidelity: number;
   factor: 2 | 3 | 4;
+  /** Interpolate: multiply the rate by `factor`, reach `fps`, or slow down by `slow`. */
+  rateMode: "multiply" | "fps" | "slow";
+  fps: 30 | 50 | 60 | 120;
+  slow: 2 | 4 | 8;
   sceneThreshold: number;
   sendField: boolean;
 }
@@ -51,10 +72,14 @@ export function containerAccepts(container: Container, codec: VideoCodec): boole
 /** Upscale model with a noise-removal blend. */
 export const GENERAL_V3 = "realesr-general-x4v3";
 
-export const STAGE_ORDER: StageKind[] = ["deinterlace", "denoise", "upscale", "faceFix", "interpolate"];
+export const STAGE_ORDER: StageKind[] = ["deinterlace", "stabilize", "denoise", "upscale", "faceFix", "interpolate"];
+
+/** Prefix of imported upscale models' ids (`custom:<slug>`). */
+export const CUSTOM_PREFIX = "custom:";
 
 export const MODELS: Record<StageKind, { id: string; label: string }[]> = {
   deinterlace: [{ id: "bwdif", label: "BWDIF (motion adaptive)" }],
+  stabilize: [{ id: "vidstab", label: "vid.stab" }],
   denoise: [
     { id: "nafnet-sidd", label: "NAFNet (live action, camera noise)" },
     { id: "realcugan-se", label: "Real-CUGAN SE (4 levels)" },
@@ -87,27 +112,44 @@ export interface FaceModelState {
   error: string | null;
 }
 
-const defaults = (enabled: boolean, model: string): StageState => ({
+export const defaults = (enabled: boolean, model: string): StageState => ({
   enabled,
   model,
   scale: 2,
+  size: null,
   denoise: 0.5,
   strength: 1,
   fidelity: 0.7,
   factor: 2,
+  rateMode: "multiply",
+  fps: 60,
+  slow: 4,
   sceneThreshold: 10,
   sendField: true,
 });
+
+export const DEFAULT_STAGES: Record<StageKind, StageState> = {
+  deinterlace: defaults(false, "bwdif"),
+  stabilize: defaults(false, "vidstab"),
+  denoise: defaults(false, "nafnet-sidd"),
+  upscale: defaults(true, GENERAL_V3),
+  faceFix: defaults(false, "codeformer"),
+  interpolate: defaults(false, "rife-v4.25"),
+};
 
 export function toStageConfigs(stages: Record<StageKind, StageState>): StageConfig[] {
   const out: StageConfig[] = [];
   for (const kind of STAGE_ORDER) {
     const s = stages[kind];
     if (!s.enabled) continue;
+    // Imported models: the host fills in where they live and their scale.
     const model = { id: s.model, path: null };
     switch (kind) {
       case "deinterlace":
         out.push({ kind, sendField: s.sendField });
+        break;
+      case "stabilize":
+        out.push({ kind, strength: Math.min(2, s.strength) });
         break;
       case "denoise":
         out.push({ kind, model, strength: s.strength });
@@ -124,6 +166,37 @@ export function toStageConfigs(stages: Record<StageKind, StageState>): StageConf
     }
   }
   return out;
+}
+
+export function toPipeline(stages: Record<StageKind, StageState>): PipelineSpec {
+  const up = stages.upscale;
+  const it = stages.interpolate;
+  const frameRate: FrameRate = !it.enabled
+    ? { mode: "multiply" }
+    : it.rateMode === "fps"
+      ? { mode: "fps", fps: it.fps }
+      : it.rateMode === "slow"
+        ? { mode: "slowMotion", factor: it.slow }
+        : { mode: "multiply" };
+  const size = up.enabled && up.size ? SIZE_PRESETS[up.size] : null;
+  return {
+    stages: toStageConfigs(stages),
+    frameRate,
+    ...(size ? { outputSize: { width: size.width, height: size.height } } : {}),
+  };
+}
+
+/** `clip_framescale_<tag>`: what the render does, e.g. `4k_60fps`. */
+export function outputTag(stages: Record<StageKind, StageState>): string {
+  const parts: string[] = [];
+  const up = stages.upscale;
+  if (up.enabled) parts.push(up.size ?? `${up.scale}x`);
+  const it = stages.interpolate;
+  if (it.enabled) {
+    parts.push(it.rateMode === "fps" ? `${it.fps}fps` : it.rateMode === "slow" ? `slowmo${it.slow}x` : `${it.factor}xfps`);
+  }
+  if (stages.stabilize.enabled) parts.push("stable");
+  return parts.join("_") || "enhanced";
 }
 
 /* ------------------------------------------------------------------------- */
@@ -153,6 +226,26 @@ export interface Draft {
   path: string;
   info: MediaInfo | null;
   error: string | null;
+  /** Render only this part. */
+  trim?: Trim | null;
+  /** Keep only this part of the picture (black bars removed). */
+  crop?: Crop | null;
+  /** Black-bar detection: running, or found nothing. */
+  cropState?: "detecting" | "none" | null;
+}
+
+export interface UpdateState {
+  /** Automatic checks: null until the user has been asked. */
+  auto: boolean | null;
+  current: string | null;
+  available: UpdateInfo | null;
+  checking: boolean;
+  /** The last manual check found nothing newer. */
+  upToDate: boolean;
+  installing: DownloadProgress | null;
+  error: string | null;
+  /** The banner for this version was closed. */
+  dismissed: boolean;
 }
 
 /** A preview render in flight: first a single frame, then the full 2 s. */
@@ -222,6 +315,16 @@ interface AppStore {
   preview: PreviewState;
   /** CodeFormer (Face Fix) isn't in the installer: downloaded on first use. */
   faceModel: FaceModelState;
+  /** The preview marker's time in the selected clip, seconds. */
+  marker: number;
+  /** Upscaling models the user imported. */
+  customModels: CustomModel[];
+  /** An import is converting this file. */
+  importing: string | null;
+  capabilities: Capabilities | null;
+  /** The user's saved presets (built-ins are in `BUILTIN_PRESETS`). */
+  presets: Preset[];
+  update: UpdateState;
 
   init(): Promise<void>;
   renderPreview(atS: number): Promise<void>;
@@ -239,6 +342,19 @@ interface AppStore {
   downloadFaceModel(): Promise<void>;
   cancelFaceModelDownload(): void;
   setOutput(patch: Partial<OutputState>): void;
+  applyPreset(p: Preset): void;
+  savePreset(name: string): void;
+  deletePreset(name: string): void;
+  importModel(): Promise<void>;
+  removeCustomModel(id: string): Promise<void>;
+  setMarker(t: number): void;
+  setTrim(path: string, trim: Trim | null): void;
+  detectCrop(path: string): Promise<void>;
+  setCrop(path: string, crop: Crop | null): void;
+  setAutoUpdate(enabled: boolean): Promise<void>;
+  checkForUpdate(manual: boolean): Promise<void>;
+  installUpdate(): Promise<void>;
+  dismissUpdate(): void;
   setEco(mode: EcoMode): Promise<void>;
   setCompareMode(m: CompareMode): void;
   setAboutOpen(open: boolean): void;
@@ -269,6 +385,76 @@ interface AppStore {
   fail(e: unknown): void;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Settings survive restarts: the pipeline and output choices.               */
+/* ------------------------------------------------------------------------- */
+
+const SETTINGS_KEY = "framescale.settings.v1";
+
+const CODECS: VideoCodec[] = ["hevc10", "av1", "h264", "proRes422Hq", "proRes4444"];
+const CONTAINERS: Container[] = ["mp4", "mov", "mkv"];
+
+const oneOf = <T,>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
+const within = (v: unknown, lo: number, hi: number, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+
+/** A stage's settings from storage or a preset, with anything unknown or out of range replaced by the default. */
+export function sanitizeStage(kind: StageKind, raw: Partial<StageState> | undefined): StageState {
+  const d = DEFAULT_STAGES[kind];
+  const r = raw ?? {};
+  const models = MODELS[kind].map((m) => m.id);
+  const model = typeof r.model === "string" && (models.includes(r.model) || (kind === "upscale" && r.model.startsWith(CUSTOM_PREFIX))) ? r.model : d.model;
+  return {
+    enabled: typeof r.enabled === "boolean" ? r.enabled : d.enabled,
+    model,
+    scale: oneOf(r.scale, [2, 3, 4] as const, d.scale),
+    size: oneOf(r.size, ["1080p", "1440p", "4k", null] as const, d.size),
+    denoise: within(r.denoise, 0, 1, d.denoise),
+    strength: oneOf(r.strength, [0, 1, 2, 3] as const, d.strength),
+    fidelity: within(r.fidelity, 0, 1, d.fidelity),
+    factor: oneOf(r.factor, [2, 3, 4] as const, d.factor),
+    rateMode: oneOf(r.rateMode, ["multiply", "fps", "slow"] as const, d.rateMode),
+    fps: oneOf(r.fps, [30, 50, 60, 120] as const, d.fps),
+    slow: oneOf(r.slow, [2, 4, 8] as const, d.slow),
+    sceneThreshold: within(r.sceneThreshold, 4, 30, d.sceneThreshold),
+    sendField: typeof r.sendField === "boolean" ? r.sendField : d.sendField,
+  };
+}
+
+interface SavedSettings {
+  stages?: Partial<Record<StageKind, Partial<StageState>>>;
+  selectedStage?: StageKind;
+  output?: Partial<OutputState>;
+  outputTouched?: boolean;
+}
+
+function loadSettings(): Pick<AppStore, "stages" | "selectedStage" | "output" | "outputTouched"> {
+  let saved: SavedSettings = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as SavedSettings;
+  } catch {
+    saved = {};
+  }
+  const stages = Object.fromEntries(STAGE_ORDER.map((k) => [k, sanitizeStage(k, saved.stages?.[k])])) as Record<StageKind, StageState>;
+  const codec = oneOf(saved.output?.codec, CODECS, "hevc10");
+  let container = oneOf(saved.output?.container, CONTAINERS, "mp4");
+  if (!containerAccepts(container, codec)) container = "mkv";
+  return {
+    stages,
+    selectedStage: oneOf(saved.selectedStage, STAGE_ORDER, "upscale"),
+    output: { codec, container, quality: Math.round(within(saved.output?.quality, 12, 34, 20)) },
+    outputTouched: saved.outputTouched === true,
+  };
+}
+
+function saveSettings(s: Pick<AppStore, "stages" | "selectedStage" | "output" | "outputTouched">) {
+  const saved: SavedSettings = { stages: s.stages, selectedStage: s.selectedStage, output: s.output, outputTouched: s.outputTouched };
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(saved));
+  } catch {
+    // storage unavailable: settings last for this session
+  }
+}
+
 export const useApp = create<AppStore>()((set, get) => ({
   hardware: null,
   drafts: [],
@@ -279,16 +465,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   renderStartedAt: {},
   warnings: {},
   selected: null,
-  stages: {
-    deinterlace: defaults(false, "bwdif"),
-    denoise: defaults(false, "nafnet-sidd"),
-    upscale: defaults(true, GENERAL_V3),
-    faceFix: defaults(false, "codeformer"),
-    interpolate: defaults(false, "rife-v4.25"),
-  },
-  selectedStage: "upscale",
-  output: { codec: "hevc10", container: "mp4", quality: 20 },
-  outputTouched: false,
+  ...loadSettings(),
   eco: { mode: "off" },
   compareMode: "split",
   aboutOpen: false,
@@ -300,6 +477,12 @@ export const useApp = create<AppStore>()((set, get) => ({
   toast: null,
   preview: { status: "idle", path: null, result: null, error: null, refining: false, run: null },
   faceModel: { status: null, progress: null, error: null },
+  marker: 0,
+  customModels: [],
+  importing: null,
+  capabilities: null,
+  presets: loadPresets(),
+  update: { auto: null, current: null, available: null, checking: false, upToDate: false, installing: null, error: null, dismissed: false },
 
   selectedSource() {
     const { selected, drafts, jobs } = get();
@@ -316,7 +499,8 @@ export const useApp = create<AppStore>()((set, get) => ({
     // Heavy models take ~1 s/frame, so 2 s of video can take tens of seconds.
     // Show one frame almost immediately, then swap in the full clip.
     const token = ++previewToken;
-    const pipeline = { stages: toStageConfigs(get().stages) };
+    const pipeline = toPipeline(get().stages);
+    const crop = get().drafts.find((d) => d.path === src.path)?.crop ?? null;
     const current = () => token === previewToken && get().preview.path === src.path;
     const report = (phase: PreviewRun["phase"]) => (p: PreviewProgress) => {
       if (current()) set((s) => ({ preview: { ...s.preview, run: { ...p, phase } } }));
@@ -324,10 +508,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     const waiting = (phase: PreviewRun["phase"]): PreviewRun => ({ phase, started: false, done: 0, total: 0, fps: 0 });
     set({ preview: { status: "rendering", path: src.path, result: null, error: null, refining: false, run: waiting("first") } });
     try {
-      const still = await backend.renderPreview(src.path, atS, 0, pipeline, report("first"));
+      const still = await backend.renderPreview(src.path, atS, 0, pipeline, crop, report("first"));
       if (!current()) return;
       set({ preview: { status: "ready", path: src.path, result: still, error: null, refining: true, run: waiting("full") } });
-      const full = await backend.renderPreview(src.path, atS, 2, pipeline, report("full"));
+      const full = await backend.renderPreview(src.path, atS, 2, pipeline, crop, report("full"));
       if (!current()) return;
       set({ preview: { status: "ready", path: src.path, result: full, error: null, refining: false, run: null } });
     } catch (e) {
@@ -352,17 +536,13 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   async init() {
-    const jobs = await backend.listJobs();
-    set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])) });
-    void backend
-      .modelStatus(FACE_MODEL)
-      .then((status) => set((s) => ({ faceModel: { ...s.faceModel, status } })))
-      .catch(() => {});
-    // Hardware discovery runs in the background on the Rust side; poll until ready.
+    // Hardware discovery runs in the background on the Rust side; poll until
+    // ready. Started first, and retried on errors, so nothing below can leave
+    // the UI stuck on "Detecting GPUs…".
     const poll = async () => {
-      const hw = await backend.hardwareInfo();
-      set({ hardware: hw });
-      if (!hw.ready) {
+      const hw = await backend.hardwareInfo().catch(() => null);
+      if (hw) set({ hardware: hw });
+      if (!hw?.ready) {
         setTimeout(poll, 500);
         return;
       }
@@ -376,6 +556,45 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
     };
     void poll();
+    const jobs = await backend.listJobs();
+    set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])) });
+    void backend
+      .modelStatus(FACE_MODEL)
+      .then((status) =>
+        set((s) => ({
+          faceModel: { ...s.faceModel, status },
+          // Saved settings may have Face Fix on while CodeFormer is gone.
+          stages: !status.installed && s.stages.faceFix.enabled ? { ...s.stages, faceFix: { ...s.stages.faceFix, enabled: false } } : s.stages,
+        })),
+      )
+      .catch(() => {});
+    void backend
+      .listCustomModels()
+      .then((customModels) =>
+        set((s) => {
+          // A saved setting may name an imported model that was removed.
+          const up = s.stages.upscale;
+          const gone = up.model.startsWith(CUSTOM_PREFIX) && !customModels.some((m) => m.id === up.model);
+          return { customModels, stages: gone ? { ...s.stages, upscale: { ...up, model: GENERAL_V3 } } : s.stages };
+        }),
+      )
+      .catch(() => {});
+    void backend
+      .capabilities()
+      .then((capabilities) =>
+        set((s) => ({
+          capabilities,
+          stages: !capabilities.stabilize && s.stages.stabilize.enabled ? { ...s.stages, stabilize: { ...s.stages.stabilize, enabled: false } } : s.stages,
+        })),
+      )
+      .catch(() => {});
+    void backend
+      .updatePrefs()
+      .then((p) => {
+        set((s) => ({ update: { ...s.update, auto: p.auto, current: p.current } }));
+        if (p.auto) void get().checkForUpdate(false);
+      })
+      .catch(() => {});
   },
 
   async addFiles(paths) {
@@ -401,19 +620,21 @@ export const useApp = create<AppStore>()((set, get) => ({
     const { drafts, stages, output } = get();
     const ready = drafts.filter((d) => d.info);
     if (!ready.length) return;
-    const pipeline = { stages: toStageConfigs(stages) };
-    const scale = stages.upscale.enabled ? stages.upscale.scale : 1;
+    const pipeline = toPipeline(stages);
+    const tag = outputTag(stages);
     const specs: JobSpec[] = ready.map((d) => ({
       input: d.path,
       pipeline,
       output: {
-        path: outputPathFor(d.path, scale, output.container, get().outputDir),
+        path: outputPathFor(d.path, tag, output.container, get().outputDir),
         codec: output.codec,
         container: output.container,
         quality: output.quality,
         encoder: "auto",
       },
       device: null,
+      ...(d.trim ? { trim: d.trim } : {}),
+      ...(d.crop ? { crop: d.crop } : {}),
     }));
     try {
       await backend.enqueueJobs(specs);
@@ -459,6 +680,123 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   cancelFaceModelDownload: () => void backend.cancelModelDownload(),
+
+  applyPreset(p) {
+    set((s) => {
+      const stages = { ...s.stages };
+      for (const kind of STAGE_ORDER) {
+        const patch = p.stages[kind];
+        let next: StageState = { ...stages[kind], enabled: false, ...patch };
+        // Never switch on what this computer can't run yet.
+        if (kind === "faceFix" && next.enabled && !s.faceModel.status?.installed) next = { ...next, enabled: false };
+        if (kind === "stabilize" && next.enabled && s.capabilities && !s.capabilities.stabilize) next = { ...next, enabled: false };
+        if (next.model.startsWith(CUSTOM_PREFIX) && !s.customModels.some((m) => m.id === next.model)) next = { ...next, model: DEFAULT_STAGES[kind].model };
+        stages[kind] = next;
+      }
+      const first = STAGE_ORDER.find((k) => stages[k].enabled) ?? s.selectedStage;
+      return { stages, selectedStage: first, toast: { kind: "info", message: `Preset: ${p.name}` } };
+    });
+  },
+  savePreset(name) {
+    const clean = name.trim().slice(0, 40);
+    if (!clean) return;
+    const stages: Preset["stages"] = {};
+    for (const kind of STAGE_ORDER) stages[kind] = { ...get().stages[kind] };
+    const presets = [...get().presets.filter((x) => x.name !== clean), { name: clean, stages }];
+    savePresets(presets);
+    set({ presets, toast: { kind: "info", message: `Saved preset "${clean}"` } });
+  },
+  deletePreset(name) {
+    const presets = get().presets.filter((x) => x.name !== name);
+    savePresets(presets);
+    set({ presets });
+  },
+
+  async importModel() {
+    const path = await backend.pickModelFile();
+    if (!path) return;
+    set({ importing: path });
+    try {
+      const m = await backend.importModel(path);
+      set((s) => ({
+        customModels: [...s.customModels.filter((x) => x.id !== m.id), m].sort((a, b) => a.name.localeCompare(b.name)),
+        stages: { ...s.stages, upscale: { ...s.stages.upscale, model: m.id } },
+        toast: { kind: "info", message: `Imported ${m.name} (${m.arch} ×${m.scale})` },
+      }));
+    } catch (e) {
+      get().fail(e);
+    } finally {
+      set({ importing: null });
+    }
+  },
+  async removeCustomModel(id) {
+    try {
+      await backend.removeCustomModel(id);
+      set((s) => ({
+        customModels: s.customModels.filter((m) => m.id !== id),
+        stages: s.stages.upscale.model === id ? { ...s.stages, upscale: { ...s.stages.upscale, model: GENERAL_V3 } } : s.stages,
+      }));
+    } catch (e) {
+      get().fail(e);
+    }
+  },
+
+  setMarker: (marker) => set({ marker }),
+  setTrim(path, trim) {
+    set((s) => ({ drafts: s.drafts.map((d) => (d.path === path ? { ...d, trim } : d)) }));
+  },
+  async detectCrop(path) {
+    const patch = (p: Partial<Draft>) => set((s) => ({ drafts: s.drafts.map((d) => (d.path === path ? { ...d, ...p } : d)) }));
+    patch({ cropState: "detecting" });
+    try {
+      const crop = await backend.detectCrop(path);
+      patch({ crop, cropState: crop ? null : "none" });
+    } catch (e) {
+      patch({ cropState: null });
+      get().fail(e);
+    }
+  },
+  setCrop(path, crop) {
+    set((s) => ({ drafts: s.drafts.map((d) => (d.path === path ? { ...d, crop, cropState: null } : d)) }));
+  },
+
+  async setAutoUpdate(enabled) {
+    set((s) => ({ update: { ...s.update, auto: enabled } }));
+    try {
+      await backend.setUpdateChecks(enabled);
+      if (enabled) await get().checkForUpdate(false);
+    } catch (e) {
+      get().fail(e);
+    }
+  },
+  async checkForUpdate(manual) {
+    set((s) => ({ update: { ...s.update, checking: true, error: null, upToDate: false } }));
+    try {
+      const available = await backend.checkForUpdate(manual);
+      set((s) => ({
+        update: {
+          ...s.update,
+          checking: false,
+          available: available ?? s.update.available,
+          upToDate: manual && !available,
+          dismissed: manual ? false : s.update.dismissed,
+        },
+      }));
+    } catch (e) {
+      const message = isCmdError(e) ? e.message : String(e);
+      set((s) => ({ update: { ...s.update, checking: false, error: manual ? message : null } }));
+    }
+  },
+  async installUpdate() {
+    set((s) => ({ update: { ...s.update, installing: { done: 0, total: 0 }, error: null } }));
+    try {
+      await backend.installUpdate((p) => set((s) => ({ update: { ...s.update, installing: p } })));
+    } catch (e) {
+      const message = isCmdError(e) ? e.message : String(e);
+      set((s) => ({ update: { ...s.update, installing: null, error: message } }));
+    }
+  },
+  dismissUpdate: () => set((s) => ({ update: { ...s.update, dismissed: true } })),
   setOutput: (patch) =>
     set((s) => {
       const next = { ...s.output, ...patch };
@@ -600,6 +938,12 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 }));
 
+useApp.subscribe((s, prev) => {
+  if (s.stages !== prev.stages || s.output !== prev.output || s.selectedStage !== prev.selectedStage || s.outputTouched !== prev.outputTouched) {
+    saveSettings(s);
+  }
+});
+
 /** Rendering this long (ms) before a stop asks for confirmation. */
 const STOP_CONFIRM_AFTER_MS = 60_000;
 
@@ -628,3 +972,8 @@ async function returnToDrafts(id: JobId, input: string) {
   });
   await getState().addFiles([input]);
 }
+
+// Dev only: App fills this store once at startup (GPUs, jobs, event
+// subscriptions). A hot-swapped copy would start empty and stay that way, so
+// reload the page instead.
+if (import.meta.hot) import.meta.hot.accept(() => location.reload());

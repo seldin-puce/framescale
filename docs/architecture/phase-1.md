@@ -94,4 +94,4 @@ Crates: `fs-types`, `fs-hw`, `fs-media`, `fs-proc`, `fs-license`, `fs-journal`, 
 
 - **Pause:** soft (backpressure) or hard (checkpoint + exit).
 - **Temp janitor:** deletes a job dir only if it's unlocked, not resumable, and older than 24 h.
-- **Licensing:** ~~Ed25519 Pro tokens~~ removed by D9 (GPL-3.0, no feature gates). BYOM accepts ncnn/ONNX only, never pickles. The shell plugin is not exposed to JS. Updater uses minisign.
+- **Licensing:** ~~Ed25519 Pro tokens~~ removed by D9 (GPL-3.0, no feature gates). BYOM imports ESRGAN and Compact upscalers from `.pth` (the pickle is read as data by an allow-list interpreter, never executed) or `.safetensors`, converted to ncnn by `fs-convert`. The shell plugin is not exposed to JS. Updater uses minisign.

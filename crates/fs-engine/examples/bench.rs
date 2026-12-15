@@ -34,6 +34,7 @@ fn plan(stage: StageConfig, models: &std::path::Path) -> EnginePlan {
         downloads_dir: None,
         tile_cache: None,
         backend: None,
+        frame_ratio: None,
     }
 }
 
@@ -58,6 +59,7 @@ fn main() {
     let m = |id: &str| ModelRef {
         id: id.into(),
         path: None,
+        native_scale: None,
     };
 
     for g in devices {

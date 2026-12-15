@@ -36,6 +36,7 @@ fn plan(stages: Vec<StageConfig>, models: &std::path::Path) -> EnginePlan {
         ),
         tile_cache: None,
         backend: None,
+        frame_ratio: None,
     }
 }
 
@@ -88,6 +89,7 @@ fn real_models_on_every_device() {
     let m = |id: &str| ModelRef {
         id: id.into(),
         path: None,
+        native_scale: None,
     };
     let src = test_frame(64, 48, 0);
 
@@ -226,6 +228,7 @@ fn real_models_on_every_device() {
                 model: ModelRef {
                     id: "codeformer".into(),
                     path: Some("/elsewhere/codeformer".into()),
+                    native_scale: None,
                 },
                 fidelity: 0.5,
             }],
@@ -261,6 +264,7 @@ fn upscale_by(
         model: ModelRef {
             id: id.into(),
             path: None,
+            native_scale: None,
         },
         scale,
         denoise,
@@ -383,6 +387,7 @@ fn denoise(
         model: ModelRef {
             id: id.into(),
             path: None,
+            native_scale: None,
         },
         strength,
     };
@@ -495,6 +500,7 @@ fn check_real_cugan(dev: &DeviceSel, models: &std::path::Path) {
         model: ModelRef {
             id: id.into(),
             path: None,
+            native_scale: None,
         },
         strength,
     };
@@ -654,6 +660,7 @@ fn check_face_fix(dev: &DeviceSel, models: &std::path::Path) {
         model: ModelRef {
             id: "codeformer".into(),
             path: None,
+            native_scale: None,
         },
         fidelity,
     };

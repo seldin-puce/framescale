@@ -19,7 +19,11 @@ export function App() {
     const offs: (() => void)[] = [];
     let cancelled = false;
     void (async () => {
-      await useApp.getState().init();
+      // A failed start must still subscribe and reveal the window, and say why.
+      await useApp
+        .getState()
+        .init()
+        .catch((e: unknown) => useApp.getState().fail(e));
       const jobs = await backend.subscribeJobs((e) => useApp.getState().handleEvent(e));
       const tele = await backend.subscribeTelemetry(pushTelemetry);
       if (cancelled) {

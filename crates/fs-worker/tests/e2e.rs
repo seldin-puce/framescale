@@ -94,6 +94,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
         &fs_types::worker::HwDecode::None,
         conform,
         Some(10.0),
+        None,
     );
     let out = Command::new(&t.ffmpeg)
         .args(a.as_slice())
@@ -112,6 +113,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
     let model = ModelRef {
         id: "reference".into(),
         path: None,
+        native_scale: None,
     };
     let spec = JobSpec {
         input: src.to_string_lossy().into(),
@@ -128,6 +130,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
                     scene_threshold: 10.0,
                 },
             ],
+            ..Default::default()
         },
         output: OutputSpec {
             path: "unused".into(),
@@ -137,6 +140,8 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
             encoder: EncoderPreference::Auto,
         },
         device: None,
+        trim: None,
+        crop: None,
     };
     let env = EncoderEnv {
         os: Os::current(),
@@ -155,6 +160,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
         models_dir: "",
         downloads_dir: None,
         tile_cache: None,
+        stabilize_transforms: None,
     })
     .expect("plan")
     .plan;
@@ -357,7 +363,14 @@ fn full_run_cut_holds_and_bit_exact_resume() {
 
     // --- 3. final mux: audio back, A/V offset preserved -----------------------------
     let out = dir.join("final.mkv");
-    let m = mux::plan(&full_b, &info, Container::Mkv, VideoCodec::Av1, &out);
+    let m = mux::plan(
+        &full_b,
+        &info,
+        Container::Mkv,
+        VideoCodec::Av1,
+        mux::Span::default(),
+        &out,
+    );
     let o = Command::new(&t.ffmpeg)
         .args(m.argv.as_slice())
         .output()

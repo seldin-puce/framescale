@@ -126,11 +126,22 @@ pub async fn probe_media(state: S<'_>, paths: Vec<String>) -> R<Vec<ProbeResult>
 
 #[tauri::command]
 pub fn enqueue_jobs(state: S<'_>, mut specs: Vec<JobSpec>) -> R<Vec<JobId>> {
-    for spec in &specs {
+    for spec in &mut specs {
         validate_pipeline(&spec.pipeline)?;
         models_ready(&state, &spec.pipeline)?;
+        crate::custom_models::resolve(&state.paths.downloads, &mut spec.pipeline)
+            .map_err(|e| err("modelMissing", e))?;
         if let Some(why) = spec.output.problem() {
             return Err(err("invalidOutput", why));
+        }
+        if let Some(why) = spec.trim.as_ref().and_then(fs_types::Trim::problem) {
+            return Err(err("invalidTrim", why));
+        }
+        if spec.pipeline.stabilize().is_some() && !stabilize_available(&state) {
+            return Err(err(
+                "unsupported",
+                "this FFmpeg build has no vid.stab, so Stabilize isn't available",
+            ));
         }
     }
     // Never overwrite: not an existing file, not another job's pending output.
@@ -281,16 +292,26 @@ pub fn cancel_preview(state: S<'_>) {
 /// result's `prefix` is served through the `fs://` protocol. Progress streams
 /// over `on_progress`. One preview runs at a time: starting one stops the last.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn render_preview(
     state: S<'_>,
     path: String,
     at_s: f64,
     seconds: f64,
-    pipeline: fs_types::PipelineSpec,
+    mut pipeline: fs_types::PipelineSpec,
+    crop: Option<fs_types::Crop>,
     on_progress: Channel<fs_types::PreviewProgress>,
 ) -> R<fs_types::PreviewResult> {
     validate_pipeline(&pipeline)?;
     models_ready(&state, &pipeline)?;
+    crate::custom_models::resolve(&state.paths.downloads, &mut pipeline)
+        .map_err(|e| err("modelMissing", e))?;
+    if pipeline.stabilize().is_some() && !stabilize_available(&state) {
+        return Err(err(
+            "unsupported",
+            "this FFmpeg build has no vid.stab, so Stabilize isn't available",
+        ));
+    }
     let epoch = state.preview_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     state.preview_cancel.notify_waiters();
     let tools = fs_core::preview::PreviewTools {
@@ -314,6 +335,7 @@ pub async fn render_preview(
         at_s,
         seconds,
         &pipeline,
+        crop,
         &state.paths.previews,
         &report,
     );
@@ -455,7 +477,13 @@ pub async fn source_open(state: S<'_>, path: String, max_width: u32) -> R<fs_typ
 #[tauri::command]
 pub async fn compare_open(state: S<'_>, id: JobId, max_width: u32) -> R<fs_types::CompareInfo> {
     let output = finished_output(&state, id)?;
-    let source = PathBuf::from(journal(&state, |j| j.spec(id))?.input);
+    let spec = journal(&state, |j| j.spec(id))?;
+    let view = fs_core::compare::SourceView {
+        offset_s: spec.trim.map_or(0.0, |t| t.start_s),
+        slow: spec.pipeline.slow_motion().unwrap_or(1),
+        crop: spec.crop,
+    };
+    let source = PathBuf::from(spec.input);
     if !source.exists() {
         return Err(err(
             "notFound",
@@ -467,6 +495,7 @@ pub async fn compare_open(state: S<'_>, id: JobId, max_width: u32) -> R<fs_types
         &state.paths.ffprobe,
         &source,
         &output,
+        view,
         max_width,
     )
     .await
@@ -637,4 +666,191 @@ mod tests {
         assert_eq!(unique_output(&p("a_2x.mp4"), &taken), p("a_2x (3).mp4"));
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// What this build's FFmpeg can do beyond the basics.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// vid.stab (`vidstabdetect`/`vidstabtransform`) for the Stabilize stage.
+    pub stabilize: bool,
+}
+
+/// Asked once per run: `ffmpeg -filters`.
+fn stabilize_available(state: &AppState) -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let mut cmd = std::process::Command::new(&state.paths.ffmpeg);
+        cmd.args(["-hide_banner", "-filters"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        fs_proc::prepare(&mut cmd);
+        cmd.output().is_ok_and(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            text.contains(" vidstabdetect ") && text.contains(" vidstabtransform ")
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn capabilities(state: S<'_>) -> R<Capabilities> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || Capabilities {
+        stabilize: stabilize_available(&state),
+    })
+    .await
+    .map_err(|e| err("internal", e.to_string()))
+}
+
+/// Find black bars: `cropdetect` at five points through the clip, merged
+/// into the smallest crop that keeps every picture found. `None`: no bars.
+#[tauri::command]
+pub async fn detect_crop(state: S<'_>, path: String) -> R<Option<fs_types::Crop>> {
+    let (ffmpeg, ffprobe) = (state.paths.ffmpeg.clone(), state.paths.ffprobe.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let input = PathBuf::from(&path);
+        let info =
+            fs_media::probe::probe(&ffprobe, &input).map_err(|e| err("probe", e.to_string()))?;
+        let v = &info.video;
+        let (w, h) = if v.rotation % 180 == 90 {
+            (v.height, v.width)
+        } else {
+            (v.width, v.height)
+        };
+        let duration = info.duration_s.max(0.0);
+        let mut found: Option<(u32, u32, u32, u32)> = None; // x0, y0, x1, y1
+        for k in 1..=5 {
+            let at = if duration > 4.0 {
+                duration * f64::from(k) / 6.0
+            } else {
+                0.0
+            };
+            let argv = fs_media::argv::crop_detect(&input, v.index, at, 24);
+            let mut cmd = std::process::Command::new(&ffmpeg);
+            cmd.args(argv.as_slice())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null());
+            fs_proc::prepare(&mut cmd);
+            let Ok(o) = cmd.output() else { continue };
+            let Some(c) = fs_media::argv::parse_crop_detect(&String::from_utf8_lossy(&o.stderr))
+            else {
+                continue;
+            };
+            // A dark scene reports a tiny box; it says nothing about the bars.
+            if c.width < w / 4 || c.height < h / 4 {
+                continue;
+            }
+            let b = (c.x, c.y, c.x + c.width, c.y + c.height);
+            found = Some(match found {
+                None => b,
+                Some(f) => (f.0.min(b.0), f.1.min(b.1), f.2.max(b.2), f.3.max(b.3)),
+            });
+            if duration <= 4.0 {
+                break;
+            }
+        }
+        let Some((x0, y0, x1, y1)) = found else {
+            return Ok(None);
+        };
+        // Even values inside the frame, rounded inwards.
+        let (x0, y0) = (x0.div_ceil(2) * 2, y0.div_ceil(2) * 2);
+        let (x1, y1) = (x1.min(w) / 2 * 2, y1.min(h) / 2 * 2);
+        let crop = fs_types::Crop {
+            x: x0,
+            y: y0,
+            width: x1.saturating_sub(x0),
+            height: y1.saturating_sub(y0),
+        };
+        // Bars thinner than 1 % aren't worth cropping.
+        let trivial = crop.width * 100 >= w * 99 && crop.height * 100 >= h * 99;
+        Ok((!trivial && crop.problem(w, h).is_none()).then_some(crop))
+    })
+    .await
+    .map_err(|e| err("internal", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn list_custom_models(state: S<'_>) -> Vec<crate::custom_models::CustomModel> {
+    crate::custom_models::list(&state.paths.downloads)
+}
+
+/// Import an ESRGAN or Compact checkpoint the user picked.
+#[tauri::command]
+pub async fn import_model(state: S<'_>, path: String) -> R<crate::custom_models::CustomModel> {
+    let downloads = state.paths.downloads.clone();
+    tracing::info!(%path, "importing a model");
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        crate::custom_models::import(&downloads, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| err("internal", e.to_string()))?;
+    if let Err(e) = &r {
+        tracing::warn!(error = %e, "model import failed");
+    }
+    r.map_err(|e| err("import", e))
+}
+
+#[tauri::command]
+pub fn remove_custom_model(state: S<'_>, id: String) -> R<()> {
+    crate::custom_models::remove(&state.paths.downloads, &id).map_err(|e| err("io", e))
+}
+
+#[tauri::command]
+pub fn update_prefs(app: tauri::AppHandle, state: S<'_>) -> R<crate::updates::UpdatePrefs> {
+    let s = state
+        .settings
+        .lock()
+        .map_err(|_| err("internal", "settings lock"))?;
+    Ok(crate::updates::UpdatePrefs {
+        auto: s.update_checks,
+        last_check: s.last_update_check,
+        current: app.package_info().version.to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn set_update_checks(state: S<'_>, enabled: bool) -> R<()> {
+    let mut s = state
+        .settings
+        .lock()
+        .map_err(|_| err("internal", "settings lock"))?;
+    s.update_checks = Some(enabled);
+    s.save(&state.paths.settings)
+        .map_err(|e| err("io", e.to_string()))
+}
+
+/// `manual`: the user clicked "Check for updates". Otherwise this checks
+/// only when automatic checks are on and the last one is a day old, and
+/// resolves to `None` without going online.
+#[tauri::command]
+pub async fn check_for_update(
+    app: tauri::AppHandle,
+    state: S<'_>,
+    manual: bool,
+) -> R<Option<crate::updates::UpdateInfo>> {
+    let now = crate::updates::now();
+    {
+        let mut s = state
+            .settings
+            .lock()
+            .map_err(|_| err("internal", "settings lock"))?;
+        if !manual && !crate::updates::due(s.update_checks, s.last_update_check, now) {
+            return Ok(None);
+        }
+        s.last_update_check = Some(now);
+        let _ = s.save(&state.paths.settings);
+    }
+    crate::updates::check(&app)
+        .await
+        .map_err(|e| err("update", e))
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    on_progress: Channel<fs_types::DownloadProgress>,
+) -> R<()> {
+    crate::updates::install(&app, on_progress)
+        .await
+        .map_err(|e| err("update", e))
 }

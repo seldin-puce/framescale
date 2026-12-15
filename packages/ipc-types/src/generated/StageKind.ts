@@ -2,8 +2,9 @@
 
 /**
  * Stages in their only valid order. Deinterlace must precede the CFR conform
- * (bwdif doubles the rate). Interpolation runs last because it is the
- * cheapest stage per pixel, so running it before upscaling would double the
- * most expensive stage's work.
+ * (bwdif doubles the rate). Stabilize works on whole (deinterlaced) frames,
+ * before any AI stage. Interpolation runs last because it is the cheapest
+ * stage per pixel, so running it before upscaling would double the most
+ * expensive stage's work.
  */
-export type StageKind = "deinterlace" | "denoise" | "upscale" | "faceFix" | "interpolate";
+export type StageKind = "deinterlace" | "stabilize" | "denoise" | "upscale" | "faceFix" | "interpolate";

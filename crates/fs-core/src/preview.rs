@@ -9,7 +9,7 @@ use fs_media::encoders::{EncoderEnv, Os};
 use fs_media::{plan, probe, rate};
 use fs_types::media::{AnalysisReport, FieldOrder};
 use fs_types::pipeline::{
-    Container, EncoderPreference, JobSpec, OutputSpec, PipelineSpec, VideoCodec,
+    Container, Crop, EncoderPreference, JobSpec, OutputSpec, PipelineSpec, Trim, VideoCodec,
 };
 use fs_types::worker::{
     PROTOCOL_VERSION, PreviewRequest, StartPoint, WorkerCommand, WorkerEvent, WorkerJob,
@@ -46,12 +46,17 @@ fn count_jpegs(dir: &Path) -> u32 {
 /// starting at `at_s` into `<root>/<id>/`. Returns the protocol prefix
 /// `preview/<id>` plus metadata. `progress` hears about the frames as the
 /// engine works through them. Dropping the future stops the worker.
+///
+/// The window is planned like a trimmed job, so stabilization analyzes just
+/// the window's camera motion.
+#[allow(clippy::too_many_arguments)]
 pub async fn render(
     tools: &PreviewTools,
     input: &Path,
     at_s: f64,
     seconds: f64,
     pipeline: &PipelineSpec,
+    crop: Option<Crop>,
     root: &Path,
     progress: &(dyn Fn(PreviewProgress) + Send + Sync),
 ) -> Result<PreviewResult, String> {
@@ -66,16 +71,23 @@ pub async fn render(
         Some(info.video.avg_frame_rate),
     );
     let total = plan::estimate_frames(&info, conform).max(1);
+    // `seconds` 0 → a single-frame still (shown first while the full clip renders).
+    let seconds = seconds.clamp(0.0, PREVIEW_SECONDS);
+    let window = (seconds * conform.as_f64()).round().max(1.0) as u64;
+    let start = conform
+        .frame_at(at_s.max(0.0))
+        .min(total.saturating_sub(window));
+    let start_s = conform.frame_time(start);
 
     // A full ANALYZE pass is unnecessary for 2 s: no scene cuts in the window,
-    // frame count from the container duration.
+    // frame count from the rate.
     let analysis = AnalysisReport {
         conform_rate: conform,
         vfr_ratio: 0.0,
         is_vfr: false,
         field_order: FieldOrder::Progressive,
         scene_cuts: vec![],
-        total_frames: total,
+        total_frames: window,
     };
     // The encoder is unused in preview mode; any always-available one satisfies the planner.
     let spec = JobSpec {
@@ -89,6 +101,11 @@ pub async fn render(
             encoder: EncoderPreference::Software,
         },
         device: None,
+        trim: Some(Trim {
+            start_s,
+            end_s: start_s + conform.frame_time(window).max(0.1),
+        }),
+        crop,
     };
     let env = EncoderEnv {
         os: Os::current(),
@@ -99,6 +116,7 @@ pub async fn render(
 
     let id = JobId::new().to_string();
     let out_dir = root.join(&id);
+    let transforms = out_dir.join("transforms.trf");
     let planned = plan::compile(&plan::PlanInputs {
         info: &info,
         analysis: &analysis,
@@ -110,21 +128,37 @@ pub async fn render(
         models_dir: &tools.models_dir.to_string_lossy(),
         downloads_dir: tools.downloads_dir.as_deref().and_then(|p| p.to_str()),
         tile_cache: tools.tile_cache.as_deref().and_then(|p| p.to_str()),
+        stabilize_transforms: transforms.to_str(),
     })
     .map_err(|e| e.to_string())?
     .plan;
-
-    // `seconds` 0 → a single-frame still (shown first while the full clip renders).
-    let seconds = seconds.clamp(0.0, PREVIEW_SECONDS);
-    let window = (seconds * planned.decode.conform_rate.as_f64())
-        .round()
-        .max(1.0) as u64;
-    let start = planned
-        .decode
-        .conform_rate
-        .frame_at(at_s.max(0.0))
-        .min(total.saturating_sub(window));
-    let start_s = planned.decode.conform_rate.frame_time(start);
+    // The window in the plan's frames (twice as many with field deinterlace).
+    let window = planned.total_frames.max(1);
+    if let Some(st) = &planned.decode.stabilize {
+        std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        let argv = fs_media::argv::stabilize_detect(&planned.decode, st);
+        let mut cmd = std::process::Command::new(&tools.ffmpeg);
+        cmd.args(argv.as_slice())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        fs_proc::prepare(&mut cmd);
+        let o = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            let _ = std::fs::remove_dir_all(&out_dir);
+            return Err(format!(
+                "camera-motion analysis failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("ffmpeg failed")
+            ));
+        }
+    }
     let (width, height) = (planned.encode.width, planned.encode.height);
     let fps = planned.encode.rate.as_f64();
     let tone_mapped = planned.decode.color.is_hdr();
@@ -153,7 +187,7 @@ pub async fn render(
         plan: planned,
         start: StartPoint {
             segment: 0,
-            first_frame: start,
+            first_frame: 0,
             expected_hash: None,
         },
         duty: 1.0,
@@ -208,8 +242,8 @@ pub async fn render(
         after_frames: count_jpegs(&out_dir.join("after")),
         width,
         height,
-        source_width: info.video.width,
-        source_height: info.video.height,
+        source_width: crop.map_or(info.video.width, |c| c.width),
+        source_height: crop.map_or(info.video.height, |c| c.height),
         fps,
         start_s,
         backend,

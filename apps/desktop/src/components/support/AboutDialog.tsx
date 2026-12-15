@@ -1,11 +1,56 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { CodeXml, Coffee, Heart, Scale, X } from "lucide-react";
+import { CircleArrowUp, CodeXml, Coffee, Heart, LoaderCircle, Scale, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { backend } from "@/ipc";
 import { LINKS, hasDonationLinks } from "@/lib/links";
 import { useApp } from "@/stores/app";
 
 const VERSION = "0.1.3";
+
+/** Manual check, and the daily automatic one (off unless the user turned it on). */
+function Updates() {
+  const u = useApp((s) => s.update);
+  const check = useApp((s) => s.checkForUpdate);
+  const setAuto = useApp((s) => s.setAutoUpdate);
+  const install = useApp((s) => s.installUpdate);
+  if (backend.kind !== "tauri") return null;
+  return (
+    <div className="mt-4 flex flex-col gap-2 rounded-md bg-black/20 p-3 ring-1 ring-border">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs text-fg">
+          <CircleArrowUp className="size-3.5 text-accent" /> Updates
+        </span>
+        {u.available ? (
+          <button
+            type="button"
+            disabled={u.installing != null}
+            onClick={() => void install()}
+            className="rounded-sm bg-accent px-2 py-1 text-[11px] font-medium text-white hover:bg-accent-hover disabled:opacity-60"
+          >
+            {u.installing ? "Updating…" : `Update to ${u.available.version}`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={u.checking}
+            onClick={() => void check(true)}
+            className="flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] text-fg-muted ring-1 ring-border hover:bg-white/4 hover:text-fg disabled:opacity-60"
+          >
+            {u.checking && <LoaderCircle className="size-3 animate-spin" />}
+            Check for updates
+          </button>
+        )}
+      </div>
+      {(u.upToDate || u.error) && (
+        <p className={`text-[11px] ${u.error ? "text-err" : "text-ok"}`}>{u.error ?? `You have the latest version (${u.current ?? VERSION}).`}</p>
+      )}
+      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-fg-muted">
+        <input type="checkbox" checked={u.auto === true} onChange={(e) => void setAuto(e.target.checked)} className="accent-accent" />
+        Check automatically once a day (asks GitHub; nothing about you is sent)
+      </label>
+    </div>
+  );
+}
 
 /** External link as a button: opened in the system browser via the opener plugin. */
 function LinkButton({ href, icon: Icon, children, color }: { href: string; icon: typeof Heart; children: React.ReactNode; color: string }) {
@@ -58,6 +103,8 @@ export function AboutDialog() {
                 <p className="text-xs leading-relaxed text-fg-muted">
                   Every feature is free, with no accounts, no watermarks and no limits. Your video never leaves this computer.
                 </p>
+
+                <Updates />
 
                 {hasDonationLinks && (
                   <div className="mt-4 rounded-md bg-black/20 p-3 ring-1 ring-border">

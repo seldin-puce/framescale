@@ -1,4 +1,4 @@
-//! Small persisted user settings (device override, Eco mode).
+//! Small persisted user settings (device override, Eco mode, update checks).
 
 use std::path::Path;
 
@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub preferred_device: Option<DeviceUuid>,
     pub eco: EcoMode,
+    /// Automatic update checks: `None` until the user is asked.
+    pub update_checks: Option<bool>,
+    /// Unix seconds of the last update check.
+    pub last_update_check: Option<u64>,
 }
 
 impl Settings {

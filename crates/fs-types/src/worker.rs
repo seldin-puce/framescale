@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use crate::device::DeviceUuid;
 use crate::job::{FailureKind, JobId, WarningCode};
 use crate::media::{ColorProfile, Rational};
-use crate::pipeline::StageConfig;
+use crate::pipeline::{Crop, StageConfig};
 use crate::telemetry::{BackendKind, EngineStats};
 
 /// 2: `Progress.engine`, `EnginePlan.backend`.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3: trim, crop and stabilization in `DecodePlan`, `EnginePlan.frame_ratio`,
+/// encoder-side resizing to `EncodePlan`'s size.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Worker process exit codes. The supervisor maps them to recovery actions.
 pub mod exit {
@@ -95,6 +97,54 @@ pub struct DecodePlan {
     /// Video start time minus container start time. Input `-ss` is relative
     /// to the container start, while frame 0 is the first video frame.
     pub seek_base_s: f64,
+    /// Trim: frame 0 of the plan is this many seconds into the video.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trim_start_s: f64,
+    /// Trim: the plan ends after this many frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_limit: Option<u64>,
+    /// Keep only this part of each (rotated) frame. `width`/`height` above
+    /// are the cropped size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stabilize: Option<StabilizePlan>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// vid.stab: `vidstabdetect` writes the camera motion of the whole (trimmed)
+/// clip to `transforms`, then the decoder smooths it with `vidstabtransform`.
+/// The transforms are indexed by frame from the plan's frame 0, so a decoder
+/// with stabilization always starts there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StabilizePlan {
+    /// Absolute path of the `.trf` file.
+    pub transforms: String,
+    /// `vidstabdetect` shakiness, 1–10.
+    pub shakiness: u8,
+    /// `vidstabtransform` smoothing: frames on each side of the camera path's
+    /// moving average.
+    pub smoothing: u32,
+}
+
+impl StabilizePlan {
+    /// The settings for the Stabilize stage's strength (0–2).
+    pub fn for_strength(strength: u8, transforms: String) -> Self {
+        let (shakiness, smoothing) = match strength {
+            0 => (4, 10),
+            1 => (6, 20),
+            _ => (8, 40),
+        };
+        Self {
+            transforms,
+            shakiness,
+            smoothing,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,6 +201,27 @@ pub struct EnginePlan {
     /// Run on this backend instead of the detected one (user override).
     #[serde(default)]
     pub backend: Option<BackendKind>,
+    /// Output frames per input frame, when Interpolate targets a frame rate
+    /// or slow motion (`None`: the Interpolate stage's whole `factor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_ratio: Option<Rational>,
+}
+
+impl EnginePlan {
+    /// Output frames per input frame.
+    pub fn frame_ratio(&self) -> Rational {
+        self.frame_ratio.unwrap_or_else(|| {
+            let factor = self
+                .stages
+                .iter()
+                .find_map(|s| match s {
+                    StageConfig::Interpolate { factor, .. } => Some(i64::from(*factor)),
+                    _ => None,
+                })
+                .unwrap_or(1);
+            Rational::new(factor, 1)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

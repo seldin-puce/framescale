@@ -4,11 +4,11 @@
 #   build-macos.sh <aarch64-apple-darwin|x86_64-apple-darwin> <src-dir> <out-dir>
 #
 # <src-dir> holds pre-verified tarballs written by `cargo xtask sidecars`:
-#   ffmpeg.tar.xz  svt_av1.tar.gz  dav1d.tar.gz  zimg.tar.gz  x265.tar.gz
+#   ffmpeg.tar.xz  svt_av1.tar.gz  dav1d.tar.gz  zimg.tar.gz  x265.tar.gz  vidstab.tar.gz
 # This script never downloads anything.
 #
 # Requires: Xcode CLT, cmake, meson, ninja, nasm, autoconf/automake/libtool, pkg-config.
-# GPL build (FrameScale is GPL-3.0-or-later): x265 is GPL-2.0+, the other
+# GPL build (FrameScale is GPL-3.0-or-later): x265 and vid.stab are GPL-2.0+, the other
 # libraries are BSD/ISC/WTFPL. The xtask gate rejects --enable-nonfree.
 set -euo pipefail
 
@@ -78,6 +78,15 @@ cmake -S "$WORK/x265/source" -B "$WORK/x265/build" -G Ninja \
   -DHIGH_BIT_DEPTH=ON -DENABLE_HDR10_PLUS=OFF -DENABLE_ASSEMBLY=ON  # NEON / NASM
 cmake --build "$WORK/x265/build" -j "$JOBS" && cmake --install "$WORK/x265/build"
 
+# --- vid.stab (GPL-2.0+) — the Stabilize stage (vidstabdetect/vidstabtransform) --
+# No OpenMP in Apple clang. SSE2 is decided by the target, not the build host.
+unpack vidstab vidstab.tar.gz
+cmake -S "$WORK/vidstab" -B "$WORK/vidstab/build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DBUILD_SHARED_LIBS=OFF -DUSE_OMP=OFF \
+  -DSSE2_FOUND="$([[ $ARCH == x86_64 ]] && echo ON || echo OFF)"
+cmake --build "$WORK/vidstab/build" -j "$JOBS" && cmake --install "$WORK/vidstab/build"
+
 # --- FFmpeg (GPL) -------------------------------------------------------------
 unpack ffmpeg ffmpeg.tar.xz
 CROSS_ARGS=()
@@ -91,7 +100,7 @@ CROSS_ARGS=()
     --disable-autodetect \
     --enable-videotoolbox --enable-audiotoolbox --enable-coreimage \
     --enable-gpl --enable-libx265 \
-    --enable-libsvtav1 --enable-libdav1d --enable-libzimg \
+    --enable-libsvtav1 --enable-libdav1d --enable-libzimg --enable-libvidstab \
     --enable-zlib --enable-bzlib \
   && make -j "$JOBS" && make install )
 

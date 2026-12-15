@@ -1,0 +1,16 @@
+[package]
+name = "fs-convert"
+description = "PyTorch (.pth) and safetensors checkpoints to ncnn, without executing anything: the bundled-model build step and user model import."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow     = { workspace = true }
+serde_json = { workspace = true }
+zip        = { workspace = true }
+
+[lints]
+workspace = true

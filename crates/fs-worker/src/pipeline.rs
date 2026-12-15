@@ -19,7 +19,6 @@ use fs_engine::engine::EngineStats;
 use fs_engine::interp::{FALLBACK_CUT_THRESHOLD, Scheduler, Synth};
 use fs_engine::tiling::{TileController, TileTuner};
 use fs_engine::{EngineError, Frame, InferenceBackend, frame};
-use fs_types::pipeline::StageConfig;
 use fs_types::worker::{RenderPlan, WorkerEvent, WorkerJob, exit};
 use fs_types::{FailureKind, WarningCode};
 
@@ -171,22 +170,19 @@ impl Run<'_> {
             .map_err(|_| Fatal::new(FailureKind::Internal, "writer thread exited"))
     }
 
-    /// Emit `prev` and the intermediates between `prev` and `next`.
+    /// Emit the output frames `prev` owns: itself and/or blends towards
+    /// `next` (copies of `prev` at a cut or at the end).
     fn emit_prev(
         &mut self,
         seg: &mut Seg,
         prev: &Prev,
         next: Option<(&Frame, &Frame)>,
     ) -> Result<(), Fatal> {
-        self.send_out(seg, prev.processed.clone())?;
-        let synths = match next {
-            Some((next_raw, _)) if self.sched.factor() > 1 => {
-                let pixel_cut = frame::difference(&prev.raw, next_raw) > FALLBACK_CUT_THRESHOLD;
-                self.sched.between(prev.n, pixel_cut)
-            }
-            Some(_) => Vec::new(),
-            None => self.sched.tail(),
-        };
+        let synths = self.sched.frames(prev.n, next.is_some(), || {
+            next.is_some_and(|(next_raw, _)| {
+                frame::difference(&prev.raw, next_raw) > FALLBACK_CUT_THRESHOLD
+            })
+        });
         for s in synths {
             let f = match (s, next) {
                 (Synth::Blend(t), Some((_, next_processed))) => {
@@ -297,15 +293,7 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
         tile: Some(tile),
     });
 
-    let factor = plan
-        .engine
-        .stages
-        .iter()
-        .find_map(|s| match s {
-            StageConfig::Interpolate { factor, .. } => Some(u32::from(*factor)),
-            _ => None,
-        })
-        .unwrap_or(1);
+    let ratio = plan.engine.frame_ratio();
 
     std::fs::create_dir_all(&plan.segment_dir)
         .map_err(|e| Fatal::new(FailureKind::Io, format!("segment dir: {e}")))?;
@@ -316,7 +304,14 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
         Some(_) => first.saturating_sub(ALIGN_BACK),
         None => first,
     };
-    let argv = fs_media::argv::decode(&plan.decode, decode_from);
+    // vid.stab's transforms are indexed from the plan's frame 0, so a
+    // stabilizing decoder starts there and the frames before are dropped.
+    let seek_to = if plan.decode.stabilize.is_some() {
+        0
+    } else {
+        decode_from
+    };
+    let argv = fs_media::argv::decode(&plan.decode, seek_to);
     let mut decoder = Decoder::spawn(
         &plan.ffmpeg,
         &argv,
@@ -326,6 +321,13 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
         ctrl.clone(),
     )
     .map_err(|e| Fatal::new(FailureKind::Io, format!("could not start decoder: {e}")))?;
+    for _ in seek_to..decode_from {
+        match decoder.recv() {
+            DecodeMsg::Frame(_) => {}
+            DecodeMsg::Eof => break,
+            DecodeMsg::Error(e) => return Err(Fatal::new(FailureKind::DecodeFailed, e)),
+        }
+    }
 
     let mut pending: VecDeque<Frame> = VecDeque::new();
     if let Some(expected) = job.start.expected_hash {
@@ -370,6 +372,7 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
                 plan.decode.height,
                 plan.decode.frame_format,
                 &plan.decode.color,
+                None,
                 &dir.join("before").join("%04d.jpg"),
             );
             before = Some(
@@ -397,7 +400,11 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
         tiles: TileController::new(tile),
         tuning,
         busy: Duration::ZERO,
-        sched: Scheduler::new(factor, plan.engine.scene_cuts.iter().copied()),
+        sched: Scheduler::ratio(
+            ratio.num.unsigned_abs(),
+            ratio.den.unsigned_abs(),
+            plan.engine.scene_cuts.iter().copied(),
+        ),
         writer_tx,
         results: res_rx,
         frames_in: 0,

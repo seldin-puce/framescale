@@ -25,8 +25,8 @@ pub use media::{
 };
 pub use models::{DownloadProgress, ModelStatus};
 pub use pipeline::{
-    Container, EncoderPreference, JobSpec, ModelRef, OutputSpec, PipelineError, PipelineSpec,
-    StageConfig, StageKind, VideoCodec,
+    Container, Crop, EncoderPreference, FrameRate, JobSpec, ModelRef, OutputSize, OutputSpec,
+    PipelineError, PipelineSpec, StageConfig, StageKind, Trim, VideoCodec,
 };
 pub use preview::{CompareInfo, CompareSide, PreviewProgress, PreviewResult};
 pub use telemetry::{BackendKind, DeviceTelemetry, EcoMode, EcoState, EngineStats, Telemetry};

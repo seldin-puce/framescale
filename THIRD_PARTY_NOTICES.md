@@ -18,6 +18,7 @@ own licenses apply to those components. This file ships inside the application b
 | SVT-AV1 (inside FFmpeg) | 4.3.0 | BSD-3-Clause-Clear + AOM Patent License 1.0 | |
 | dav1d (inside FFmpeg) | 1.5.4 | BSD-2-Clause | |
 | zimg (inside FFmpeg) | 3.0.6 | WTFPL | |
+| vid.stab (inside FFmpeg) | 1.1.1 (macOS); BtbN's pinned build elsewhere | GPL-2.0-or-later | https://github.com/georgmartius/vid.stab |
 
 ## Libraries linked into FrameScale binaries
 

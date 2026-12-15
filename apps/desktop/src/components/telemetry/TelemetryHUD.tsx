@@ -29,11 +29,11 @@ function Stat({ icon: Icon, label, value, tone }: { icon: typeof Cpu; label: str
   );
 }
 
-function DeviceCard({ device, error }: { device: GpuDevice | undefined; error: string | null }) {
+function DeviceCard({ device, error, ready }: { device: GpuDevice | undefined; error: string | null; ready: boolean }) {
   if (!device) {
     return (
       <div className="rounded-sm bg-black/20 p-2 text-xs text-fg-muted ring-1 ring-border">
-        {error ? `No Vulkan GPU found (${error}). Processing will use the CPU.` : "Detecting GPUs…"}
+        {error ? `No Vulkan GPU found (${error}). Processing will use the CPU.` : ready ? "No GPU found. Processing will use the CPU." : "Detecting GPUs…"}
       </div>
     );
   }
@@ -161,7 +161,7 @@ export function TelemetryHUD() {
       }
     >
       <div className="flex flex-col gap-3">
-        <DeviceCard device={device} error={hw?.discoveryError ?? null} />
+        <DeviceCard device={device} error={hw?.discoveryError ?? null} ready={hw?.ready ?? false} />
         <MemoryBar used={d?.vramUsed ?? null} total={d?.vramTotal ?? device?.vramBytes ?? null} unified={device?.unifiedMemory ?? false} />
 
         <div>

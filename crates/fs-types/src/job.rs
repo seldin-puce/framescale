@@ -147,6 +147,11 @@ pub enum WarningCode {
     TileReduced,
     /// The preferred inference backend couldn't start; the next one runs.
     BackendFallback,
+    /// The model can't make the asked size by itself; ordinary (Lanczos)
+    /// resizing finishes it.
+    ResizedAfterModel,
+    /// Slow motion: the source's audio, subtitles and chapters are left out.
+    AudioDropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

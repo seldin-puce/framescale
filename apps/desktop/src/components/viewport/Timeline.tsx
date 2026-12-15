@@ -23,6 +23,8 @@ interface Props {
   t: number;
   onSeek: (t: number) => void;
   cuts: number[];
+  /** The part of the clip that renders; the rest is dimmed. */
+  trim?: { startS: number; endS: number } | null;
   /** A clip is shown, so the marker can move. */
   scrubbable: boolean;
   canRender: boolean;
@@ -41,7 +43,7 @@ interface Props {
 
 /** Scrubber with a 2-second preview window, scene-cut markers and render/play controls. */
 export function Timeline(p: Props) {
-  const { duration, t, onSeek, cuts, scrubbable, canRender, renderHint, run, onRender, onCancel, playable, playing, onTogglePlay, playhead } = p;
+  const { duration, t, onSeek, cuts, trim, scrubbable, canRender, renderHint, run, onRender, onCancel, playable, playing, onTogglePlay, playhead } = p;
   const track = useRef<HTMLDivElement>(null);
   const dur = Math.max(duration, SNIPPET_S);
   const clamp = (x: number) => Math.max(0, Math.min(dur - SNIPPET_S, x));
@@ -86,6 +88,14 @@ export function Timeline(p: Props) {
     >
       <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-white/10" />
       <div className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent/40" style={{ width: pos(t) }} />
+      {trim && (
+        <>
+          <div className="absolute inset-y-0 left-0 rounded-l-sm bg-black/55" style={{ width: pos(trim.startS) }} title="Trimmed off" />
+          <div className="absolute inset-y-0 right-0 rounded-r-sm bg-black/55" style={{ left: pos(trim.endS) }} title="Trimmed off" />
+          <div className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-gold/80" style={{ left: pos(trim.startS) }} title={`In ${timecode(trim.startS)}`} />
+          <div className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-gold/80" style={{ left: pos(trim.endS) }} title={`Out ${timecode(trim.endS)}`} />
+        </>
+      )}
       {cuts.map((c) => (
         <div key={c} className="absolute top-1 bottom-1 w-px bg-warn/70" style={{ left: pos(c) }} title={`Scene cut ${timecode(c)}`} />
       ))}

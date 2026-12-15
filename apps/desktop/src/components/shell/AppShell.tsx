@@ -7,6 +7,7 @@ import { CompletionCard } from "../support/CompletionCard";
 import { StatusBar } from "./StatusBar";
 import { TitleBar } from "./TitleBar";
 import { Toast } from "./Toast";
+import { UpdateBanner } from "./UpdateBanner";
 
 function Handle() {
   return (
@@ -21,6 +22,7 @@ export function AppShell() {
   return (
     <div className="flex h-full flex-col">
       <TitleBar />
+      <UpdateBanner />
       <Group orientation="horizontal" className="min-h-0 flex-1">
         <Panel id="queue" defaultSize="280px" minSize="220px" maxSize="400px" collapsible collapsedSize="0px">
           <QueueSidebar />

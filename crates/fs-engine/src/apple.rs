@@ -562,7 +562,8 @@ impl AppleBackend {
         let mut upscale = None;
         for s in &plan.stages {
             match s {
-                StageConfig::Deinterlace { .. } => {} // FFmpeg, before the engine
+                // FFmpeg, before the engine.
+                StageConfig::Deinterlace { .. } | StageConfig::Stabilize { .. } => {}
                 StageConfig::Upscale {
                     model,
                     scale,

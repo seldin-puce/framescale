@@ -204,11 +204,13 @@ pub fn spawn_preview(
             match msg {
                 WriterMsg::Frame { frame, .. } => {
                     if enc.is_none() {
+                        // The encoder's final resize, so the preview shows the output size.
                         let argv = fs_media::argv::jpeg_sequence(
                             frame.width,
                             frame.height,
                             frame.format,
                             &plan.encode.color,
+                            Some((plan.encode.width, plan.encode.height)),
                             &pattern,
                         );
                         match SegmentEncoder::spawn(&plan.ffmpeg, &argv) {

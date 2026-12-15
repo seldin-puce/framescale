@@ -109,7 +109,7 @@ export function JobRow({ job, progress, sortable }: { job: JobSummary; progress:
         <div className="mt-1 flex items-center gap-1.5">
           {StatusIcon && <StatusIcon className={cn("size-3 shrink-0", running && "animate-spin text-accent", s === "done" && "text-ok", s === "failed" && "text-err", s === "interrupted" && "text-warn")} />}
           <span className={cn("text-[10px]", s === "failed" ? "text-err" : "text-fg-muted")} title={job.error ?? undefined}>
-            {stopping ? "Stopping…" : STATE_LABEL[s]}
+            {stopping ? "Stopping…" : s === "analyzing" && job.error ? `${job.error}…` : STATE_LABEL[s]}
             {!stopping && s === "rendering" && progress?.etaS != null ? ` · ${duration(progress.etaS)} left` : ""}
           </span>
           {s === "done" && (

@@ -5,10 +5,17 @@
  */
 export type ModelRef = { 
 /**
- * Bundled model id (e.g. `realesrgan-x4plus`) or registry id for BYOM.
+ * Bundled model id (e.g. `realesrgan-x4plus`), or `custom:<slug>` for a
+ * model the user imported.
  */
 id: string, 
 /**
- * BYOM: absolute path to the user's `.param`/`.onnx` file. Never bundled.
+ * Imported model: the folder holding its converted `model.param` and
+ * `model.bin`. Never bundled.
  */
-path: string | null, };
+path: string | null, 
+/**
+ * Imported upscale model: the scale it was trained for (1–4). Bundled
+ * models leave it out.
+ */
+nativeScale?: number, };

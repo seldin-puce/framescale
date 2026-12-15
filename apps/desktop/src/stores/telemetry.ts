@@ -58,3 +58,7 @@ function subscribe(cb: () => void) {
 export function useTelemetry(): Telemetry | null {
   return useSyncExternalStore(subscribe, () => snapshot, () => null);
 }
+
+// Dev only: App's telemetry subscription feeds this module's ring; a
+// hot-swapped copy would never receive samples, so reload the page instead.
+if (import.meta.hot) import.meta.hot.accept(() => location.reload());

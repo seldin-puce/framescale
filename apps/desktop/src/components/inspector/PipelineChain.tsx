@@ -1,17 +1,34 @@
 import type { StageKind } from "@framescale/ipc-types";
-import { Blend, ImageUpscale, Layers, ScanFace, Waves } from "lucide-react";
+import { Blend, Focus, ImageUpscale, Layers, ScanFace, Waves } from "lucide-react";
 import { Fragment } from "react";
 import { cn } from "@/lib/cn";
-import { COMING_SOON, STAGE_ORDER, useApp } from "@/stores/app";
+import { COMING_SOON, SIZE_PRESETS, STAGE_ORDER, useApp, type StageState } from "@/stores/app";
 import { Tooltip } from "../ui/Tooltip";
 
 export const STAGE_META: Record<StageKind, { label: string; icon: typeof Layers; hint: string }> = {
   deinterlace: { label: "Deinterlace", icon: Layers, hint: "BWDIF" },
+  stabilize: { label: "Stabilize", icon: Focus, hint: "vid.stab" },
   denoise: { label: "Denoise", icon: Waves, hint: "NAFNet · Real-CUGAN" },
   upscale: { label: "Upscale", icon: ImageUpscale, hint: "Real-ESRGAN" },
   faceFix: { label: "Face Fix", icon: ScanFace, hint: "CodeFormer" },
   interpolate: { label: "Interpolate", icon: Blend, hint: "RIFE" },
 };
+
+/** The short setting shown at the right of an enabled stage. */
+function detailOf(kind: StageKind, s: StageState): string {
+  switch (kind) {
+    case "upscale":
+      return s.size ? SIZE_PRESETS[s.size].label : `×${s.scale}`;
+    case "interpolate":
+      return s.rateMode === "fps" ? `${s.fps} fps` : s.rateMode === "slow" ? `${s.slow}× slow` : `×${s.factor}`;
+    case "denoise":
+      return `L${s.strength}`;
+    case "stabilize":
+      return ["Light", "Med", "Strong"][Math.min(2, s.strength)] ?? "";
+    default:
+      return "";
+  }
+}
 
 /** Node-style chain in the only valid order. Toggle with the switch, select to inspect. */
 export function PipelineChain() {
@@ -19,16 +36,17 @@ export function PipelineChain() {
   const selectedStage = useApp((s) => s.selectedStage);
   const selectStage = useApp((s) => s.selectStage);
   const toggleStage = useApp((s) => s.toggleStage);
+  const noStabilize = useApp((s) => s.capabilities?.stabilize === false);
 
   return (
     <ol className="flex flex-col" aria-label="Processing pipeline">
       {STAGE_ORDER.map((kind, i) => {
         const s = stages[kind];
         const meta = STAGE_META[kind];
-                const soon = COMING_SOON.has(kind);
+        const soon = COMING_SOON.has(kind);
+        const unavailable = kind === "stabilize" && noStabilize;
         const Icon = meta.icon;
-        const detail =
-          kind === "upscale" ? `×${s.scale}` : kind === "interpolate" ? `×${s.factor}` : kind === "denoise" ? `L${s.strength}` : "";
+        const detail = detailOf(kind, s);
         return (
           <Fragment key={kind}>
             {i > 0 && (
@@ -62,7 +80,13 @@ export function PipelineChain() {
                   </span>
                 </button>
                 {detail && s.enabled && <span className="tabular font-mono text-[11px] text-fg-muted">{detail}</span>}
-                {COMING_SOON.has(kind) ? (
+                {unavailable ? (
+                  <Tooltip label="This copy of FFmpeg doesn't include vid.stab.">
+                    <span className="rounded-[4px] bg-white/6 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-fg-subtle uppercase ring-1 ring-border">
+                      N/A
+                    </span>
+                  </Tooltip>
+                ) : COMING_SOON.has(kind) ? (
                   <Tooltip label="This stage's model runtime ships in an upcoming update.">
                     <span className="rounded-[4px] bg-white/6 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-fg-subtle uppercase ring-1 ring-border">
                       Soon

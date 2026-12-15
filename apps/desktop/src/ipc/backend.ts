@@ -1,5 +1,6 @@
 import type {
   CompareInfo,
+  Crop,
   DeviceUuid,
   DownloadProgress,
   EcoMode,
@@ -29,6 +30,40 @@ export interface ProbeResult {
   path: string;
   info: MediaInfo | null;
   error: string | null;
+}
+
+/** Mirrors `commands::Capabilities`: what this build's FFmpeg can do. */
+export interface Capabilities {
+  /** vid.stab, for the Stabilize stage. */
+  stabilize: boolean;
+}
+
+/** Mirrors `custom_models::CustomModel`: an upscaling model the user imported. */
+export interface CustomModel {
+  /** `custom:<slug>`. */
+  id: string;
+  name: string;
+  arch: string;
+  scale: number;
+  source: string;
+  bytes: number;
+}
+
+/** Mirrors `updates::UpdatePrefs`. */
+export interface UpdatePrefs {
+  /** Automatic checks; null until the user has been asked. */
+  auto: boolean | null;
+  lastCheck: number | null;
+  current: string;
+}
+
+/** Mirrors `updates::UpdateInfo`: a newer release. */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string | null;
+  date: string | null;
+  url: string;
 }
 
 
@@ -70,6 +105,7 @@ export interface Backend {
     atS: number,
     seconds: number,
     pipeline: PipelineSpec,
+    crop: Crop | null,
     onProgress?: (p: PreviewProgress) => void,
   ): Promise<PreviewResult>;
   /** Stop the running preview; its promise rejects with code "cancelled". */
@@ -104,4 +140,19 @@ export interface Backend {
   pickFiles(): Promise<string[]>;
   onFileDrop(onDrop: (paths: string[]) => void, onHover: (over: boolean) => void): Promise<Unsubscribe>;
   showWindow(): Promise<void>;
+  capabilities(): Promise<Capabilities>;
+  /** Black bars at five points through the clip; null when there are none. */
+  detectCrop(path: string): Promise<Crop | null>;
+  listCustomModels(): Promise<CustomModel[]>;
+  /** File picker for a `.pth`/`.safetensors` model; null if cancelled. */
+  pickModelFile(): Promise<string | null>;
+  /** Convert a checkpoint (read as data, never run) into an upscaling model. */
+  importModel(path: string): Promise<CustomModel>;
+  removeCustomModel(id: string): Promise<void>;
+  updatePrefs(): Promise<UpdatePrefs>;
+  setUpdateChecks(enabled: boolean): Promise<void>;
+  /** `manual`: the user asked. Otherwise only when automatic checks are on and due. */
+  checkForUpdate(manual: boolean): Promise<UpdateInfo | null>;
+  /** Download, install and restart into the newest release. */
+  installUpdate(onProgress?: (p: DownloadProgress) => void): Promise<void>;
 }

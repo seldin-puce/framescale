@@ -51,6 +51,7 @@ fn main() {
             model: ModelRef {
                 id: "realesr-general-x4v3".into(),
                 path: None,
+                native_scale: None,
             },
             scale: 2,
             denoise: None,
@@ -67,6 +68,7 @@ fn main() {
         downloads_dir: None,
         tile_cache: None,
         backend: None,
+        frame_ratio: None,
     };
 
     // Run every frame (after one warm-up) and time it.

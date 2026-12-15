@@ -14,7 +14,10 @@ import type {
   MediaInfo,
   Telemetry,
 } from "@framescale/ipc-types";
-import type { Backend, CmdError } from "./backend";
+import type { Backend, CmdError, CustomModel } from "./backend";
+
+let customModels: CustomModel[] = [];
+let updateChecks: boolean | null = null;
 
 /** What a real ncnn render reports about its engine (shown with progress). */
 const demoEngine: EngineStats = {
@@ -75,6 +78,7 @@ const devices: GpuDevice[] = [
 
 function fakeInfo(path: string, i: number): MediaInfo {
   const hdr = i % 3 === 1;
+  const vhs = path.includes("vhs");
   return {
     path,
     format: "mov,mp4,m4a,3gp,3g2,mj2",
@@ -86,11 +90,12 @@ function fakeInfo(path: string, i: number): MediaInfo {
       index: 0,
       codec: hdr ? "hevc" : "h264",
       profile: hdr ? "Main 10" : "High",
-      width: hdr ? 3840 : 1920,
-      height: hdr ? 2160 : 1080,
-      sampleAspect: { num: 1, den: 1 },
-      rFrameRate: { num: 24000, den: 1001 },
-      avgFrameRate: { num: 24000, den: 1001 },
+      // The VHS capture is NTSC DV: 720×480, 4:3 with non-square pixels, interlaced.
+      width: hdr ? 3840 : vhs ? 720 : 1920,
+      height: hdr ? 2160 : vhs ? 480 : 1080,
+      sampleAspect: vhs ? { num: 8, den: 9 } : { num: 1, den: 1 },
+      rFrameRate: vhs ? { num: 30000, den: 1001 } : { num: 24000, den: 1001 },
+      avgFrameRate: vhs ? { num: 30000, den: 1001 } : { num: 24000, den: 1001 },
       frameCount: null,
       startTime: 0,
       pixFmt: hdr ? "yuv420p10le" : "yuv420p",
@@ -105,7 +110,7 @@ function fakeInfo(path: string, i: number): MediaInfo {
         inferred: false,
       },
       rotation: 0,
-      fieldOrder: "progressive",
+      fieldOrder: vhs ? "bottomFirst" : "progressive",
       dolbyVision: false,
       hdr10Plus: false,
     },
@@ -309,5 +314,39 @@ export function createDemoBackend(): Backend {
       return () => {};
     },
     async showWindow() {},
+    async capabilities() {
+      return { stabilize: true };
+    },
+    async detectCrop(path) {
+      // The 1080p wedding clip is letterboxed 2.40:1; the others fill the frame.
+      return path.includes("wedding") ? { x: 0, y: 140, width: 1920, height: 800 } : null;
+    },
+    async listCustomModels() {
+      return customModels;
+    },
+    async pickModelFile() {
+      return "/Users/demo/Models/4x-UltraSharp.pth";
+    },
+    async importModel(path) {
+      const name = path.split("/").pop()!.replace(/\.[^.]+$/, "");
+      const m = { id: `custom:${name.toLowerCase()}`, name, arch: "ESRGAN", scale: 4, source: path.split("/").pop()!, bytes: 33_554_432 };
+      customModels = [...customModels.filter((x) => x.id !== m.id), m];
+      return m;
+    },
+    async removeCustomModel(id) {
+      customModels = customModels.filter((m) => m.id !== id);
+    },
+    async updatePrefs() {
+      return { auto: updateChecks, lastCheck: null, current: "0.1.3" };
+    },
+    async setUpdateChecks(enabled) {
+      updateChecks = enabled;
+    },
+    async checkForUpdate() {
+      return null;
+    },
+    async installUpdate() {
+      fail("demo", "Updates install in the desktop app.");
+    },
   };
 }

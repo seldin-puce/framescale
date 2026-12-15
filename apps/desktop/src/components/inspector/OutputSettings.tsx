@@ -2,7 +2,7 @@ import type { Container, VideoCodec } from "@framescale/ipc-types";
 import { FolderOpen, RotateCcw } from "lucide-react";
 import { backend } from "@/ipc";
 import { prettyDir } from "@/lib/format";
-import { CODEC_ENCODERS, containerAccepts, useApp } from "@/stores/app";
+import { CODEC_ENCODERS, containerAccepts, outputTag, useApp } from "@/stores/app";
 import { Tooltip } from "../ui/Tooltip";
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
@@ -77,9 +77,9 @@ export function OutputSettings() {
 function SaveTo() {
   const dir = useApp((s) => s.outputDir);
   const setDir = useApp((s) => s.setOutputDir);
-  const upscale = useApp((s) => s.stages.upscale);
+  const stages = useApp((s) => s.stages);
   const container = useApp((s) => s.output.container);
-  const tag = upscale.enabled ? `${upscale.scale}x` : "enhanced";
+  const tag = outputTag(stages);
   return (
     <div className="flex flex-col gap-1">
       <span className="text-[11px] text-fg-muted">Save to</span>

@@ -44,11 +44,23 @@ pub fn video_offset(source: &MediaInfo) -> f64 {
     (source.video.start_time - source.start_time).max(0.0)
 }
 
+/// What the rendered video covers of the source.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Span {
+    /// Trim: the video starts this many seconds after the source's first
+    /// video frame and lasts `duration_s`.
+    pub trim: Option<(f64, f64)>,
+    /// Slow motion: the video is longer than the source, so its audio,
+    /// subtitles and chapters can't go with it.
+    pub slow_motion: bool,
+}
+
 pub fn plan(
     video: &Path,
     source: &MediaInfo,
     container: Container,
     codec: VideoCodec,
+    span: Span,
     out: &Path,
 ) -> MuxPlan {
     let mut warnings = Vec::new();
@@ -64,12 +76,45 @@ pub fn plan(
         "pipe:1",
     ]);
     let offset = video_offset(source);
-    if offset > 0.0005 {
-        a.args(["-itsoffset", &format!("{offset:.6}")]);
+    match span.trim {
+        // The source is read from the trimmed part's first frame, so both
+        // inputs start at 0 together.
+        Some(_) => {}
+        None if offset > 0.0005 => {
+            a.args(["-itsoffset", &format!("{offset:.6}")]);
+        }
+        None => {}
     }
     a.arg("-i").arg(video);
+    if let Some((start, duration)) = span.trim {
+        a.args([
+            "-ss",
+            &format!("{:.6}", offset + start),
+            "-t",
+            &format!("{duration:.6}"),
+        ]);
+    }
     a.arg("-i").arg(&source.path);
     a.args(["-map", "0:v:0", "-c:v", "copy"]);
+
+    if span.slow_motion {
+        if !source.audio.is_empty() || !source.subtitles.is_empty() {
+            warnings.push((
+                WarningCode::AudioDropped,
+                "slow motion leaves out the sound, subtitles and chapters".into(),
+            ));
+        }
+        a.args(["-map_chapters", "-1", "-map_metadata", "1"]);
+        a.args(["-metadata:s:v:0", "rotate=0"]);
+        if matches!(container, Container::Mp4 | Container::Mov) {
+            a.args(["-movflags", "+faststart"]);
+            if codec == VideoCodec::Hevc10 {
+                a.args(["-tag:v", "hvc1"]);
+            }
+        }
+        a.args(["-f", container.muxer()]).arg(out);
+        return MuxPlan { argv: a, warnings };
+    }
 
     for (n, au) in source.audio.iter().enumerate() {
         a.args(["-map", &format!("1:{}", au.index)]);
@@ -151,6 +196,7 @@ mod tests {
             &source(),
             Container::Mp4,
             VideoCodec::Hevc10,
+            Span::default(),
             Path::new("/o.mp4.part"),
         );
         let s = p.argv.to_string();
@@ -174,10 +220,52 @@ mod tests {
             &source(),
             Container::Mkv,
             VideoCodec::Av1,
+            Span::default(),
             Path::new("/o.mkv"),
         );
         assert!(p.warnings.is_empty());
         assert!(p.argv.to_string().contains("-map 1:4 -c:s:1 copy"));
         assert!(!p.argv.contains("-movflags"));
+    }
+
+    #[test]
+    fn trimmed_sound_starts_with_the_trimmed_picture() {
+        let p = plan(
+            Path::new("/v.mkv"),
+            &source(),
+            Container::Mkv,
+            VideoCodec::Av1,
+            Span {
+                trim: Some((2.0, 3.5)),
+                slow_motion: false,
+            },
+            Path::new("/o.mkv"),
+        );
+        let s = p.argv.to_string();
+        assert!(!p.argv.contains("-itsoffset"), "{s}");
+        // The source's video starts 0.1 s in: its trimmed part at 2.1 s.
+        assert!(
+            s.contains("-i /v.mkv -ss 2.100000 -t 3.500000 -i /in.mkv"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn slow_motion_is_silent() {
+        let p = plan(
+            Path::new("/v.mkv"),
+            &source(),
+            Container::Mp4,
+            VideoCodec::Av1,
+            Span {
+                trim: None,
+                slow_motion: true,
+            },
+            Path::new("/o.mp4"),
+        );
+        let s = p.argv.to_string();
+        assert!(!s.contains("-map 1:"), "{s}");
+        assert!(s.contains("-map_chapters -1"), "{s}");
+        assert_eq!(p.warnings[0].0, WarningCode::AudioDropped);
     }
 }

@@ -160,6 +160,8 @@ export function Viewport() {
 
   const duration = info?.durationS ?? src?.durationS ?? 60;
   useEffect(() => setT(Math.max(0, Math.min(duration - SNIPPET_S, duration * 0.3))), [sourcePath, duration]);
+  // The Clip section sets trim points at the marker.
+  useEffect(() => useApp.getState().setMarker(t), [t]);
 
   // A preview is shown for the clip and window it was rendered from; moving
   // the marker elsewhere shows the clip there instead.
@@ -357,6 +359,7 @@ export function Viewport() {
           t={t}
           onSeek={setT}
           cuts={[]}
+          trim={draft?.trim ?? null}
           scrubbable={!!src || canRender}
           canRender={canRender}
           renderHint={renderHint}

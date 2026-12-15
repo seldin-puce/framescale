@@ -4,7 +4,8 @@
 use anyhow::{Context, Result, bail};
 
 use crate::manifest::Manifest;
-use crate::{archive, convert, fetch, util};
+use crate::{archive, fetch, util};
+use fs_convert::convert;
 
 pub fn run(m: &Manifest) -> Result<()> {
     let bundled = util::tauri_dir().join("resources/models");

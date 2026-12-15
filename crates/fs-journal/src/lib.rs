@@ -392,10 +392,12 @@ mod tests {
                     model: ModelRef {
                         id: "x".into(),
                         path: None,
+                        native_scale: None,
                     },
                     scale: 2,
                     denoise: None,
                 }],
+                ..Default::default()
             },
             output: OutputSpec {
                 path: "/out.mkv".into(),
@@ -405,6 +407,8 @@ mod tests {
                 encoder: EncoderPreference::Auto,
             },
             device: None,
+            trim: None,
+            crop: None,
         }
     }
 

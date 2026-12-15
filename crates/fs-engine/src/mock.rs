@@ -261,6 +261,7 @@ mod tests {
             model: ModelRef {
                 id: "mock".into(),
                 path: None,
+                native_scale: None,
             },
             scale,
             denoise: None,

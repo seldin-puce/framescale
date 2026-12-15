@@ -109,6 +109,7 @@ mod tests {
         let m = ModelRef {
             id: "ref".into(),
             path: None,
+            native_scale: None,
         };
         let mut b = ReferenceBackend::new(&[StageConfig::Upscale {
             model: m,

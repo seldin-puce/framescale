@@ -4,7 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Backend, HardwareInfo, ProbeResult } from "./backend";
+import type { Backend, Capabilities, CustomModel, HardwareInfo, ProbeResult, UpdateInfo, UpdatePrefs } from "./backend";
 
 const IS_WINDOWS = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
@@ -23,10 +23,10 @@ export const tauriBackend: Backend = {
   removeJob: (id) => invoke("remove_job", { id }),
   reorderJobs: (order) => invoke("reorder_jobs", { order }),
   setEcoMode: (mode) => invoke("set_eco_mode", { mode }),
-  renderPreview(path, atS, seconds, pipeline, onProgress) {
+  renderPreview(path, atS, seconds, pipeline, crop, onProgress) {
     const channel = new Channel<PreviewProgress>();
     if (onProgress) channel.onmessage = onProgress;
-    return invoke("render_preview", { path, atS, seconds, pipeline, onProgress: channel });
+    return invoke("render_preview", { path, atS, seconds, pipeline, crop, onProgress: channel });
   },
   cancelPreview: () => invoke("cancel_preview"),
   modelStatus: (id) => invoke("model_status", { id }),
@@ -94,5 +94,22 @@ export const tauriBackend: Backend = {
   async pickFolder() {
     const r = await open({ directory: true, multiple: false });
     return typeof r === "string" ? r : null;
+  },
+  capabilities: () => invoke<Capabilities>("capabilities"),
+  detectCrop: (path) => invoke("detect_crop", { path }),
+  listCustomModels: () => invoke<CustomModel[]>("list_custom_models"),
+  async pickModelFile() {
+    const r = await open({ multiple: false, filters: [{ name: "Upscaling model", extensions: ["pth", "pt", "safetensors"] }] });
+    return typeof r === "string" ? r : null;
+  },
+  importModel: (path) => invoke<CustomModel>("import_model", { path }),
+  removeCustomModel: (id) => invoke("remove_custom_model", { id }),
+  updatePrefs: () => invoke<UpdatePrefs>("update_prefs"),
+  setUpdateChecks: (enabled) => invoke("set_update_checks", { enabled }),
+  checkForUpdate: (manual) => invoke<UpdateInfo | null>("check_for_update", { manual }),
+  installUpdate(onProgress) {
+    const channel = new Channel<DownloadProgress>();
+    if (onProgress) channel.onmessage = onProgress;
+    return invoke("install_update", { onProgress: channel });
   },
 };

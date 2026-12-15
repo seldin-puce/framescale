@@ -23,6 +23,7 @@ fs-media   = { workspace = true }
 fs-proc    = { workspace = true }
 fs-journal = { workspace = true }
 fs-core    = { workspace = true }
+fs-convert = { workspace = true }
 
 tauri                     = { workspace = true }
 tauri-plugin-dialog       = { workspace = true }

@@ -31,7 +31,19 @@ use tokio::sync::Notify;
 use fs_media::argv::Argv;
 use fs_media::{probe, rate};
 use fs_types::media::{ColorProfile, MediaInfo};
+use fs_types::pipeline::Crop;
 use fs_types::{CompareInfo, CompareSide, JobId, Rational};
+
+/// How a render relates to its source, so the "before" side shows the same
+/// moment and picture: where a trimmed render starts, how many times slower
+/// slow motion plays, and the crop.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SourceView {
+    pub offset_s: f64,
+    /// 1 = normal speed.
+    pub slow: u32,
+    pub crop: Option<Crop>,
+}
 
 /// Playback width cap: comparisons are viewed in a viewport, not at 8K.
 pub const MAX_WIDTH: u32 = 2560;
@@ -106,6 +118,12 @@ struct Side {
     color: ColorProfile,
     /// First video frame's offset from the file's start time.
     v0: f64,
+    /// Trim: the render's frame 0 is this far into the video.
+    offset: f64,
+    /// This side's frame grid: the output's rate, times the slow-motion
+    /// factor on the source side.
+    rate: Rational,
+    crop: Option<Crop>,
     win: Mutex<Window>,
     /// Frames arrived or the stream stopped (wakes waiting requests).
     changed: Notify,
@@ -121,12 +139,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Side {
-    fn new(m: &MediaInfo, input: &Path) -> Self {
+    fn new(m: &MediaInfo, input: &Path, rate: Rational) -> Self {
         Self {
             input: input.to_path_buf(),
             stream: m.video.index,
             color: m.video.color.clone(),
             v0: (m.video.start_time - m.start_time).max(0.0),
+            offset: 0.0,
+            rate,
+            crop: None,
             win: Mutex::new(Window::default()),
             changed: Notify::new(),
             room: Notify::new(),
@@ -175,7 +196,6 @@ impl Side {
 pub struct CompareSession {
     pub info: CompareInfo,
     ffmpeg: PathBuf,
-    fps: Rational,
     size: (u32, u32),
     limits: Limits,
     sides: [Arc<Side>; 2],
@@ -335,13 +355,20 @@ impl CompareSession {
         ffprobe: &Path,
         source: &Path,
         output: &Path,
+        view: SourceView,
         max_width: u32,
     ) -> Result<Self, String> {
         let (src, out) = (
             probe_async(ffprobe, source).await?,
             probe_async(ffprobe, output).await?,
         );
-        Self::new(ffmpeg, (source, &src), Some((output, &out)), max_width)
+        Self::new(
+            ffmpeg,
+            (source, &src),
+            Some((output, &out)),
+            view,
+            max_width,
+        )
     }
 
     /// A clip on its own (not rendered yet): both sides show the source,
@@ -353,13 +380,20 @@ impl CompareSession {
         max_width: u32,
     ) -> Result<Self, String> {
         let src = probe_async(ffprobe, source).await?;
-        Self::new(ffmpeg, (source, &src), None, max_width)
+        Self::new(
+            ffmpeg,
+            (source, &src),
+            None,
+            SourceView::default(),
+            max_width,
+        )
     }
 
     fn new(
         ffmpeg: &Path,
         (source, src): (&Path, &MediaInfo),
         output: Option<(&Path, &MediaInfo)>,
+        view: SourceView,
         max_width: u32,
     ) -> Result<Self, String> {
         let shared = output.is_none();
@@ -381,11 +415,14 @@ impl CompareSession {
         let width = even(display_w.min(f64::from(max_width.clamp(64, MAX_WIDTH))));
         let height = even(f64::from(width) * f64::from(oh) / display_w);
 
-        let before = Arc::new(Side::new(src, source));
+        let mut before = Side::new(src, source, fps.times(i64::from(view.slow.max(1))));
+        before.offset = view.offset_s.max(0.0);
+        before.crop = view.crop;
+        let before = Arc::new(before);
         let after = if shared {
             Arc::clone(&before)
         } else {
-            Arc::new(Side::new(out, output))
+            Arc::new(Side::new(out, output, fps))
         };
         let duration = if out.duration_s > 0.0 {
             out.duration_s
@@ -406,8 +443,8 @@ impl CompareSession {
                 frames,
                 width,
                 height,
-                source_width: src.video.width,
-                source_height: src.video.height,
+                source_width: view.crop.map_or(src.video.width, |c| c.width),
+                source_height: view.crop.map_or(src.video.height, |c| c.height),
                 source_fps: src_fps.as_f64(),
                 output_width: ow,
                 output_height: oh,
@@ -416,7 +453,6 @@ impl CompareSession {
                 tone_mapped: src.video.color.is_hdr() || out.video.color.is_hdr(),
             },
             ffmpeg: ffmpeg.to_path_buf(),
-            fps,
             size: (width, height),
             limits: Limits {
                 ahead: (per_s * 2).max(16),
@@ -438,9 +474,10 @@ impl CompareSession {
         fs_media::argv::compare_frames(
             &s.input,
             s.stream,
-            s.v0 + self.fps.frame_time(n),
+            s.v0 + s.offset + s.rate.frame_time(n),
             frames,
-            self.fps,
+            s.rate,
+            s.crop.as_ref(),
             size,
             &s.color,
             quality,

@@ -4,7 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::Path;
 
-use fs_types::worker::{DecodePlan, EncodePlan, FrameFormat, HwDecode};
+use fs_types::pipeline::Crop;
+use fs_types::worker::{DecodePlan, EncodePlan, FrameFormat, HwDecode, StabilizePlan};
 
 use crate::color;
 
@@ -101,17 +102,48 @@ pub fn hwaccel_args(hw: &HwDecode) -> Vec<String> {
     }
 }
 
-/// Seconds to pass to input `-ss` so decoding starts at conformed frame `n`.
+/// Seconds to pass to input `-ss` so decoding starts at conformed frame `n`
+/// of the plan (frame 0 is the trim start, if any).
 pub fn seek_seconds(plan: &DecodePlan, n: u64) -> f64 {
-    if n == 0 {
+    if n == 0 && plan.trim_start_s <= 0.0 {
         0.0
     } else {
-        plan.seek_base_s + plan.conform_rate.frame_time(n)
+        plan.seek_base_s + plan.trim_start_s.max(0.0) + plan.conform_rate.frame_time(n)
     }
 }
 
-/// The filter chain from decoded source frames to raw RGB for the engine.
-pub fn decode_filter(plan: &DecodePlan) -> String {
+/// A value for a filter option, escaped for both levels FFmpeg parses
+/// (the option string, then the filtergraph), so any path survives.
+pub fn filter_value(v: &str) -> String {
+    let v = if cfg!(windows) {
+        v.replace('\\', "/")
+    } else {
+        v.to_owned()
+    };
+    let escape = |s: &str, special: &[char]| {
+        let mut out = String::with_capacity(s.len() + 8);
+        for c in s.chars() {
+            if special.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let option = escape(&v, &['\\', '\'', ':']);
+    escape(&option, &['\\', '\'', '[', ']', ',', ';'])
+}
+
+fn crop_filter(c: &Crop) -> String {
+    format!(
+        "crop=w={}:h={}:x={}:y={}:exact=1",
+        c.width, c.height, c.x, c.y
+    )
+}
+
+/// The decoder's filters up to (not including) the RGB conversion: the
+/// conform, then crop. `vidstabdetect` runs on exactly these frames.
+fn conform_filters(plan: &DecodePlan) -> Vec<String> {
     let mut f = Vec::new();
     if let Some(send_field) = plan.deinterlace {
         f.push(format!(
@@ -121,6 +153,18 @@ pub fn decode_filter(plan: &DecodePlan) -> String {
     }
     f.push("setpts=PTS-STARTPTS".into());
     f.push(format!("fps={}:round=near", plan.conform_rate));
+    if let Some(c) = &plan.crop {
+        f.push(crop_filter(c));
+    }
+    f
+}
+
+/// The filter chain from decoded source frames to raw RGB for the engine.
+pub fn decode_filter(plan: &DecodePlan) -> String {
+    let mut f = conform_filters(plan);
+    if let Some(s) = &plan.stabilize {
+        f.push(stabilize_transform(s));
+    }
     f.push(color::to_rgb_filter(
         &plan.color,
         plan.frame_format == FrameFormat::Rgb48,
@@ -129,16 +173,39 @@ pub fn decode_filter(plan: &DecodePlan) -> String {
     f.join(",")
 }
 
+/// `vidstabtransform`: follow a smoothed camera path, with a fixed zoom that
+/// hides the moving borders.
+fn stabilize_transform(s: &StabilizePlan) -> String {
+    format!(
+        "vidstabtransform=input={}:smoothing={}:optzoom=1:interpol=bicubic",
+        filter_value(&s.transforms),
+        s.smoothing
+    )
+}
+
+/// Input options shared by every pass over the plan's frames: hardware
+/// decode, and the trim/resume seek.
+fn plan_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
+    a.args(hwaccel_args(&plan.hw));
+    let seek = seek_seconds(plan, start_frame);
+    if seek > 0.0 {
+        a.args(["-ss", &format!("{seek:.6}")]);
+    }
+    a.arg("-i").arg(&plan.input);
+    a.args(["-map", &format!("0:{}", plan.stream_index)]);
+    if let Some(limit) = plan.frame_limit {
+        a.args([
+            "-frames:v",
+            &limit.saturating_sub(start_frame).max(1).to_string(),
+        ]);
+    }
+}
+
 /// Decoder: source → conformed raw RGB frames on stdout, starting at conformed
 /// frame `start_frame` (approximately; the worker aligns exactly via hashes).
 pub fn decode(plan: &DecodePlan, start_frame: u64) -> Argv {
     let mut a = base("warning");
-    a.args(hwaccel_args(&plan.hw));
-    if start_frame > 0 {
-        a.args(["-ss", &format!("{:.6}", seek_seconds(plan, start_frame))]);
-    }
-    a.arg("-i").arg(&plan.input);
-    a.args(["-map", &format!("0:{}", plan.stream_index)]);
+    plan_input(&mut a, plan, start_frame);
     a.args(["-vf", &decode_filter(plan)]);
     a.args([
         "-f",
@@ -150,7 +217,64 @@ pub fn decode(plan: &DecodePlan, start_frame: u64) -> Argv {
     a
 }
 
-/// Encoder for one segment: raw RGB on stdin → `<out>` (Matroska).
+/// The motion-analysis pass for stabilization: the plan's frames from frame
+/// 0, exactly as the decoder will see them, into `vidstabdetect`, which
+/// writes the transforms file.
+pub fn stabilize_detect(plan: &DecodePlan, s: &StabilizePlan) -> Argv {
+    let mut a = base("warning");
+    plan_input(&mut a, plan, 0);
+    let mut f = conform_filters(plan);
+    f.push(format!(
+        "vidstabdetect=result={}:shakiness={}:accuracy=15",
+        filter_value(&s.transforms),
+        s.shakiness
+    ));
+    a.args(["-vf", &f.join(","), "-f", "null", "-"]);
+    a
+}
+
+/// Black-bar detection: `frames` frames from `at_s` through `cropdetect`,
+/// whose findings go to stderr at `info` level (`crop=w:h:x:y`).
+pub fn crop_detect(input: &Path, stream_index: u32, at_s: f64, frames: u32) -> Argv {
+    let mut a = base("info");
+    if at_s > 0.0 {
+        a.args(["-ss", &format!("{at_s:.3}")]);
+    }
+    a.arg("-i").arg(input);
+    a.args([
+        "-map",
+        &format!("0:{stream_index}"),
+        "-frames:v",
+        &frames.to_string(),
+        "-vf",
+        "cropdetect=limit=0.094:round=2:reset=0",
+        "-an",
+        "-sn",
+        "-f",
+        "null",
+        "-",
+    ]);
+    a
+}
+
+/// The last `crop=w:h:x:y` that `cropdetect` reported in `stderr`.
+pub fn parse_crop_detect(stderr: &str) -> Option<Crop> {
+    let line = stderr.lines().rev().find(|l| l.contains("crop="))?;
+    let spec = line.rsplit("crop=").next()?.split_whitespace().next()?;
+    let v: Vec<i64> = spec.split(':').filter_map(|x| x.parse().ok()).collect();
+    let [w, h, x, y] = v[..] else { return None };
+    let u = |n: i64| u32::try_from(n).ok();
+    Some(Crop {
+        x: u(x)?,
+        y: u(y)?,
+        width: u(w)?,
+        height: u(h)?,
+    })
+}
+
+/// Encoder for one segment: raw RGB on stdin → `<out>` (Matroska). Frames
+/// that aren't the plan's size are resized to it (Lanczos): a target size
+/// between the model's scales, or a model that can't make the asked scale.
 pub fn encode_segment(
     plan: &EncodePlan,
     in_w: u32,
@@ -172,7 +296,19 @@ pub fn encode_segment(
     a.args(["-i", "pipe:0"]);
 
     let mut vf = Vec::new();
-    if !in_w.is_multiple_of(2) || !in_h.is_multiple_of(2) {
+    let resized = (in_w, in_h) != (plan.width, plan.height) && plan.width > 0 && plan.height > 0;
+    if resized {
+        vf.push(format!(
+            "scale={}:{}:flags=lanczos",
+            plan.width, plan.height
+        ));
+    }
+    let (w, h) = if resized {
+        (plan.width, plan.height)
+    } else {
+        (in_w, in_h)
+    };
+    if !w.is_multiple_of(2) || !h.is_multiple_of(2) {
         // 4:2:0 / 4:2:2 need even dimensions; pad by one pixel, never crop.
         vf.push("pad=ceil(iw/2)*2:ceil(ih/2)*2".to_owned());
     }
@@ -181,6 +317,8 @@ pub fn encode_segment(
         // Raw frames carry no aspect: without this, anamorphic sources come
         // out squeezed or stretched (PAL 4:3 at 16:15 would play as 5:4).
         vf.push(format!("setsar={}/{}", sar.num, sar.den));
+    } else if resized {
+        vf.push("setsar=1".to_owned());
     }
     vf.push(color::from_rgb_filter(&plan.color, &plan.pix_fmt));
     vf.push(format!("format={}", plan.pix_fmt));
@@ -194,12 +332,14 @@ pub fn encode_segment(
     a
 }
 
-/// Raw RGB frames on stdin → numbered JPEGs for display (`pattern` like `…/%04d.jpg`).
+/// Raw RGB frames on stdin → numbered JPEGs for display (`pattern` like
+/// `…/%04d.jpg`), resized to `size` when given (as the encoder would).
 pub fn jpeg_sequence(
     w: u32,
     h: u32,
     fmt: FrameFormat,
     color: &fs_types::media::ColorProfile,
+    size: Option<(u32, u32)>,
     pattern: &Path,
 ) -> Argv {
     let mut a = base("warning");
@@ -213,7 +353,14 @@ pub fn jpeg_sequence(
         "-i",
         "pipe:0",
     ]);
-    a.args(["-vf", &color::display_jpeg_filter(color)]);
+    let resize = match size {
+        Some((sw, sh)) if (sw, sh) != (w, h) => format!("scale={sw}:{sh}:flags=lanczos,"),
+        _ => String::new(),
+    };
+    a.args([
+        "-vf",
+        &format!("{resize}{}", color::display_jpeg_filter(color)),
+    ]);
     a.args([
         "-c:v",
         "mjpeg",
@@ -248,6 +395,7 @@ pub fn compare_frames(
     at_s: f64,
     frames: u64,
     fps: fs_types::Rational,
+    crop: Option<&Crop>,
     size: Option<(u32, u32)>,
     color: &fs_types::media::ColorProfile,
     quality: u8,
@@ -264,11 +412,12 @@ pub fn compare_frames(
         "-frames:v",
         &frames.to_string(),
     ]);
+    let crop = crop.map_or_else(String::new, |c| format!(",{}", crop_filter(c)));
     let scale = size.map_or_else(String::new, |(w, h)| {
         format!(",scale={w}:{h}:flags=bicubic")
     });
     let vf = format!(
-        "fps=fps={fps}:start_time={:.6}:round=near{scale},{},{}",
+        "fps=fps={fps}:start_time={:.6}:round=near{crop}{scale},{},{}",
         at_s - seek,
         color::to_rgb_filter(color, color.needs_high_precision()),
         color::display_jpeg_filter(color)
@@ -383,7 +532,92 @@ mod tests {
             frame_format: FrameFormat::Rgb24,
             color: sdr(),
             seek_base_s: 0.5,
+            trim_start_s: 0.0,
+            frame_limit: None,
+            crop: None,
+            stabilize: None,
         }
+    }
+
+    #[test]
+    fn trim_seeks_from_the_start_and_stops_on_time() {
+        let mut p = dplan();
+        p.trim_start_s = 10.0;
+        p.frame_limit = Some(240);
+        let a = decode(&p, 0);
+        assert_eq!(a.value_of("-ss").as_deref(), Some("10.500000"));
+        assert_eq!(a.value_of("-frames:v").as_deref(), Some("240"));
+        let a = decode(&p, 96);
+        assert_eq!(a.value_of("-frames:v").as_deref(), Some("144"));
+    }
+
+    #[test]
+    fn crop_and_stabilize_run_before_rgb() {
+        let mut p = dplan();
+        p.crop = Some(Crop {
+            x: 0,
+            y: 140,
+            width: 1920,
+            height: 800,
+        });
+        p.stabilize = Some(StabilizePlan::for_strength(
+            1,
+            "/work/it's: [odd], ok;.trf".into(),
+        ));
+        let vf = decode_filter(&p);
+        assert!(
+            vf.contains("fps=24000/1001:round=near,crop=w=1920:h=800:x=0:y=140:exact=1,vidstabtransform=input="),
+            "{vf}"
+        );
+        // Escaped twice: `'` → `\'` → `\\\'`, `:` → `\:` → `\\:`.
+        assert!(
+            vf.contains(r"input=/work/it\\\'s\\: \[odd\]\, ok\;.trf:smoothing=20"),
+            "{vf}"
+        );
+        let d = stabilize_detect(&p, p.stabilize.as_ref().expect("stab"));
+        let dvf = d.value_of("-vf").expect("vf");
+        assert!(dvf.contains("exact=1,vidstabdetect=result="), "{dvf}");
+        assert!(!dvf.contains("zscale"), "{dvf}");
+    }
+
+    #[test]
+    fn encoder_resizes_to_the_planned_size() {
+        let plan = EncodePlan {
+            encoder: "libsvtav1".into(),
+            args: vec![],
+            pix_fmt: "yuv420p10le".into(),
+            vaapi_device: None,
+            width: 2880,
+            height: 2160,
+            rate: Rational::new(30, 1),
+            color: sdr(),
+            hdr: fs_types::worker::HdrEmbedding::NotApplicable,
+            sample_aspect: Rational::new(1, 1),
+        };
+        let a = encode_segment(&plan, 2560, 1920, FrameFormat::Rgb24, Path::new("/o.mkv"));
+        let vf = a.value_of("-vf").expect("vf");
+        assert!(
+            vf.starts_with("scale=2880:2160:flags=lanczos,setsar=1,"),
+            "{vf}"
+        );
+        let a = encode_segment(&plan, 2880, 2160, FrameFormat::Rgb24, Path::new("/o.mkv"));
+        assert!(!a.value_of("-vf").expect("vf").contains("lanczos"));
+    }
+
+    #[test]
+    fn reads_cropdetect_output() {
+        let log = "[Parsed_cropdetect_0 @ 0x1] x1:0 x2:1919 y1:138 y2:941 w:1920 h:800 x:0 y:140 pts:1 t:0.04 limit:0.094 crop=1920:800:0:140\n\
+                   [Parsed_cropdetect_0 @ 0x1] x1:0 x2:1919 y1:138 y2:941 w:1920 h:800 x:0 y:140 pts:2 t:0.08 limit:0.094 crop=1920:800:0:140\n";
+        assert_eq!(
+            parse_crop_detect(log),
+            Some(Crop {
+                x: 0,
+                y: 140,
+                width: 1920,
+                height: 800
+            })
+        );
+        assert_eq!(parse_crop_detect("nothing"), None);
     }
 
     #[test]

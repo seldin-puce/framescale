@@ -50,11 +50,10 @@ export function prettyDir(path: string): string {
   return d.replace(/^\/(home|Users)\/[^/]+/, "~");
 }
 
-/** `/a/b/clip.mov` → `<dir or /a/b>/clip_framescale_4x.mkv` */
-export function outputPathFor(input: string, scale: number, ext: string, outputDir?: string | null): string {
+/** `/a/b/clip.mov` + `4k_60fps` → `<dir or /a/b>/clip_framescale_4k_60fps.mkv` */
+export function outputPathFor(input: string, tag: string, ext: string, outputDir?: string | null): string {
   const sep = input.includes("\\") ? "\\" : "/";
   const dir = outputDir || input.slice(0, Math.max(0, input.lastIndexOf(sep)));
   const stem = basename(input).replace(/\.[^.]+$/, "");
-  const tag = scale > 1 ? `${scale}x` : "enhanced";
   return `${dir}${dir ? sep : ""}${stem}_framescale_${tag}.${ext}`;
 }

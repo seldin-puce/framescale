@@ -11,12 +11,15 @@ use crate::argv::{Argv, hwaccel_args};
 
 /// `analysis_height` is the downscale before scdet (270 lines is plenty for
 /// cut detection, and it keeps the pass memory-bound rather than compute-bound).
+/// `range`: only this part of the file, as `(seek, duration)` seconds for
+/// input `-ss`/`-t` (a trimmed job: frame 0 is then the trim's first frame).
 pub fn argv(
     input: &Path,
     stream_index: u32,
     hw: &HwDecode,
     conform_rate: Rational,
     scene_threshold: Option<f32>,
+    range: Option<(f64, f64)>,
 ) -> Argv {
     let mut a = Argv::new();
     // `info` level: idet/vfrdet/scdet report at info. `-progress` on stdout gives
@@ -24,6 +27,12 @@ pub fn argv(
     a.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]);
     a.args(["-progress", "pipe:1"]);
     a.args(hwaccel_args(hw));
+    if let Some((seek, duration)) = range {
+        if seek > 0.0 {
+            a.args(["-ss", &format!("{seek:.6}")]);
+        }
+        a.args(["-t", &format!("{duration:.6}")]);
+    }
     a.arg("-i").arg(input);
     a.args(["-map", &format!("0:{stream_index}")]);
     let mut vf = vec![

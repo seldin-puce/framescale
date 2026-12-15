@@ -234,6 +234,7 @@ mod tests {
                 model: ModelRef {
                     id: "x".into(),
                     path: None,
+                    native_scale: None,
                 },
                 scale: 2,
                 denoise: None,
@@ -250,6 +251,7 @@ mod tests {
             downloads_dir: None,
             tile_cache: None,
             backend,
+            frame_ratio: None,
         }
     }
 

@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 mod commands;
+mod custom_models;
 mod downloads;
 mod paths;
 mod protocol;
@@ -13,6 +14,7 @@ mod queue;
 mod settings;
 mod state;
 mod telemetry;
+mod updates;
 
 use tauri::{Manager, WebviewWindowBuilder};
 
@@ -98,6 +100,15 @@ pub fn run() {
             commands::cancel_model_download,
             commands::subscribe_jobs,
             commands::subscribe_telemetry,
+            commands::capabilities,
+            commands::detect_crop,
+            commands::list_custom_models,
+            commands::import_model,
+            commands::remove_custom_model,
+            commands::update_prefs,
+            commands::set_update_checks,
+            commands::check_for_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

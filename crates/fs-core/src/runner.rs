@@ -244,12 +244,20 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                 Some(info.video.avg_frame_rate),
             );
             let hw = plan::hw_decode_for(ctx.svc.device.as_ref(), ctx.svc.encoders.os);
+            // A trimmed job analyzes just its part (frame 0 = the trim start).
+            let range = spec.trim.map(|t| {
+                (
+                    mux::video_offset(&info) + t.start_s.max(0.0),
+                    (t.end_s - t.start_s).max(0.0),
+                )
+            });
             let argv = analyze::argv(
                 Path::new(&spec.input),
                 info.video.index,
                 &hw,
                 conform,
                 scene_threshold(&spec),
+                range,
             );
             let (stdout, stderr) = match ctx.ffmpeg(&argv).await {
                 Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -262,6 +270,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                         &HwDecode::None,
                         conform,
                         scene_threshold(&spec),
+                        range,
                     );
                     match ctx.ffmpeg(&argv).await {
                         Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -276,6 +285,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             let analysis = p.finish(conform);
 
             let segment_dir = seg_dir.to_string_lossy().into_owned();
+            let transforms = job_dir.join("transforms.trf");
             let planned = plan::compile(&plan::PlanInputs {
                 info: &info,
                 analysis: &analysis,
@@ -287,6 +297,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                 models_dir: &ctx.svc.models_dir.to_string_lossy(),
                 downloads_dir: ctx.svc.downloads_dir.as_deref().and_then(|p| p.to_str()),
                 tile_cache: ctx.svc.tile_cache.as_deref().and_then(|p| p.to_str()),
+                stabilize_transforms: transforms.to_str(),
             })
             .map_err(|e| e.to_string())?;
             for (code, msg) in planned.warnings {
@@ -296,6 +307,40 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             planned.plan
         }
     };
+
+    // --- 1b. stabilization: the camera-motion pass ---------------------------------
+    if let Some(st) = plan.decode.stabilize.clone() {
+        let trf = PathBuf::from(&st.transforms);
+        if !trf.is_file() {
+            ctx.state(JobState::Analyzing, Some("Measuring camera shake".into()));
+            let part = trf.with_extension("trf.part");
+            let tmp = fs_types::worker::StabilizePlan {
+                transforms: part.to_string_lossy().into_owned(),
+                ..st
+            };
+            let mut decode = plan.decode.clone();
+            let mut result = match ctx
+                .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp))
+                .await
+            {
+                Err(Cancelled) => return Ok(JobState::Cancelled),
+                Ok(r) => r,
+            };
+            if result.is_err() && decode.hw != HwDecode::None {
+                decode.hw = HwDecode::None;
+                result = match ctx
+                    .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp))
+                    .await
+                {
+                    Err(Cancelled) => return Ok(JobState::Cancelled),
+                    Ok(r) => r,
+                };
+            }
+            result.map_err(|e| format!("camera-motion analysis failed: {e}"))?;
+            std::fs::rename(&part, &trf)
+                .map_err(|e| format!("could not keep the camera-motion analysis: {e}"))?;
+        }
+    }
 
     // --- 2. storage preflight -----------------------------------------------------
     let out_path = PathBuf::from(&spec.output.path);
@@ -420,11 +465,21 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             .file_name()
             .map_or_else(|| "output".into(), |n| n.to_string_lossy().into_owned())
     ));
+    let rendered_s = plan.total_frames as f64 / plan.decode.conform_rate.as_f64().max(1e-9);
+    let slow = spec.pipeline.slow_motion();
+    let span = mux::Span {
+        trim: plan
+            .decode
+            .frame_limit
+            .map(|_| (plan.decode.trim_start_s, rendered_s)),
+        slow_motion: slow.is_some(),
+    };
     let m = mux::plan(
         &video,
         &info,
         spec.output.container,
         spec.output.codec,
+        span,
         &part,
     );
     for (code, msg) in m.warnings.clone() {
@@ -438,12 +493,17 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
         Ok(r) => r.map_err(|e| format!("mux failed: {e}"))?,
     };
     let out_info = probe_async(&ctx.svc.ffprobe, &part).await?;
-    let tolerance = (info.duration_s * 0.01).max(0.5);
-    if (out_info.duration_s - info.duration_s).abs() > tolerance {
+    // The whole source, a trimmed part of it, or either slowed down.
+    let expected = match (span.trim, slow) {
+        (None, None) => info.duration_s,
+        (_, s) => rendered_s * f64::from(s.unwrap_or(1)),
+    };
+    let tolerance = (expected * 0.01).max(0.5);
+    if (out_info.duration_s - expected).abs() > tolerance {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
-            "output duration {:.2}s doesn't match source {:.2}s",
-            out_info.duration_s, info.duration_s
+            "output duration {:.2}s doesn't match the expected {expected:.2}s",
+            out_info.duration_s
         ));
     }
     std::fs::rename(&part, &out_path)

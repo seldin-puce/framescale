@@ -5,18 +5,17 @@
 //! runners and on Windows 10+), so this tool needs no TLS stack or C toolchain.
 
 mod archive;
-mod convert;
 mod fetch;
 mod gate;
 mod manifest;
 mod models;
 mod pin;
-mod pth;
 mod sidecars;
 mod util;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
+use fs_convert::convert;
 
 #[derive(Debug, Parser)]
 #[command(name = "xtask", about = "FrameScale AI build tooling")]

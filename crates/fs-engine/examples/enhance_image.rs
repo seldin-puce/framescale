@@ -25,6 +25,7 @@ fn main() {
     let model = |id: &str| ModelRef {
         id: id.into(),
         path: None,
+        native_scale: None,
     };
     let mut stages = Vec::new();
     let mut i = 5;
@@ -99,6 +100,7 @@ fn main() {
         })),
         tile_cache: None,
         backend: None,
+        frame_ratio: None,
     };
     // One frame, or several back to back (raw video): models load once.
     let data = std::fs::read(&a[1]).expect("read input");

@@ -80,6 +80,7 @@ async fn full_job_with_hard_pause_and_resume() {
     let m = ModelRef {
         id: "realesr-animevideov3".into(),
         path: None,
+        native_scale: None,
     };
     let spec = JobSpec {
         input: src.to_string_lossy().into(),
@@ -89,6 +90,7 @@ async fn full_job_with_hard_pause_and_resume() {
                 scale: 2,
                 denoise: None,
             }],
+            ..Default::default()
         },
         output: OutputSpec {
             path: out.to_string_lossy().into(),
@@ -98,6 +100,8 @@ async fn full_job_with_hard_pause_and_resume() {
             encoder: EncoderPreference::Auto,
         },
         device: None,
+        trim: None,
+        crop: None,
     };
     let id = JobId::new();
     journal

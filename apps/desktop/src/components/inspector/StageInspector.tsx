@@ -1,8 +1,8 @@
 import type { StageKind } from "@framescale/ipc-types";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, FileUp, LoaderCircle, Trash2 } from "lucide-react";
 import { backend } from "@/ipc";
 import { LINKS } from "@/lib/links";
-import { COMING_SOON, GENERAL_V3, MODELS, useApp, type StageState } from "@/stores/app";
+import { COMING_SOON, CUSTOM_PREFIX, GENERAL_V3, MODELS, SIZE_PRESETS, useApp, type SizePreset, type StageState } from "@/stores/app";
 import { Segmented } from "../ui/Segmented";
 import { STAGE_META } from "./PipelineChain";
 
@@ -24,6 +24,8 @@ export function StageInspector() {
   const setStage = useApp((st) => st.setStage);
   const set = (patch: Partial<StageState>) => setStage(kind, patch);
   const faceReady = useApp((st) => st.faceModel.status?.installed ?? false);
+  const customModels = useApp((st) => st.customModels);
+  const custom = customModels.find((m) => m.id === s.model);
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -33,21 +35,32 @@ export function StageInspector() {
           Coming soon: this stage's model runtime ships in an upcoming update.
         </p>
       )}
-      {kind !== "deinterlace" && kind !== "faceFix" && !COMING_SOON.has(kind) && (
+      {kind !== "deinterlace" && kind !== "faceFix" && kind !== "stabilize" && !COMING_SOON.has(kind) && (
         <Field label="Model">
           <select className={selectCls} value={s.model} onChange={(e) => set({ model: e.target.value })}>
             {MODELS[kind as StageKind].map((m) => (
               <option key={m.id} value={m.id}>{m.label}</option>
             ))}
+            {kind === "upscale" && customModels.length > 0 && (
+              <optgroup label="Imported">
+                {customModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.arch} ×{m.scale})
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </Field>
       )}
-      {kind === "upscale" && (
-        <Field label="Scale">
-          <Segmented ariaLabel="Upscale factor" value={String(s.scale)} onChange={(v) => set({ scale: Number(v) as 2 | 4 })}
-            options={[{ value: "2", label: "2×" }, { value: "4", label: "4×" }]} />
-        </Field>
+      {kind === "upscale" && <ImportModel />}
+      {kind === "upscale" && custom && (
+        <p className="text-[10px] leading-snug text-fg-subtle">
+          Imported from {custom.source}. It makes ×{custom.scale}
+          {custom.scale === 4 ? "; ×2 and ×3 are downscaled from it on the GPU" : "; other sizes are finished by ordinary resizing"}.
+        </p>
       )}
+      {kind === "upscale" && <UpscaleSize s={s} set={set} />}
       {kind === "upscale" && s.model === GENERAL_V3 && (
         <Field label={`Noise removal · ${Math.round(s.denoise * 100)}%`}>
           <input type="range" min={0} max={1} step={0.05} value={s.denoise} onChange={(e) => set({ denoise: Number(e.target.value) })}
@@ -74,6 +87,7 @@ export function StageInspector() {
           </span>
         </Field>
       )}
+      {kind === "stabilize" && <StabilizeOptions s={s} set={set} />}
       {kind === "deinterlace" && (
         <Field label="Output">
           <Segmented ariaLabel="Deinterlace output" value={s.sendField ? "field" : "frame"} onChange={(v) => set({ sendField: v === "field" })}
@@ -82,10 +96,7 @@ export function StageInspector() {
       )}
       {kind === "interpolate" && (
         <>
-          <Field label="Frame-rate multiplier">
-            <Segmented ariaLabel="Interpolation factor" value={String(s.factor)} onChange={(v) => set({ factor: Number(v) as 2 | 3 | 4 })}
-              options={[{ value: "2", label: "2×" }, { value: "3", label: "3×" }, { value: "4", label: "4×" }]} />
-          </Field>
+          <FrameRateOptions s={s} set={set} />
           <Field label={`Scene-cut sensitivity · ${s.sceneThreshold}`}>
             <input type="range" min={4} max={30} value={s.sceneThreshold} onChange={(e) => set({ sceneThreshold: Number(e.target.value) })}
               className="accent-accent" aria-describedby="scene-help" />
@@ -113,6 +124,201 @@ export function StageInspector() {
           </p>
         </>
       )}
+    </div>
+  );
+}
+
+/** The size the selected clip would come out at, as the planner works it out (fs-media `fit_size`). */
+function useTargetSummary(s: StageState): string | null {
+  const info = useApp((st) => st.drafts.find((d) => d.path === st.selected)?.info ?? null);
+  const crop = useApp((st) => st.drafts.find((d) => d.path === st.selected)?.crop ?? null);
+  if (!info) return null;
+  const v = info.video;
+  const turned = v.rotation % 180 === 90;
+  const w = crop?.width ?? (turned ? v.height : v.width);
+  const h = crop?.height ?? (turned ? v.width : v.height);
+  if (!s.size) return `${w}×${h} → ${w * s.scale}×${h * s.scale}`;
+  const sar = v.sampleAspect.num > 0 && v.sampleAspect.den > 0 ? v.sampleAspect.num / v.sampleAspect.den : 1;
+  const dw = w * sar;
+  const t = SIZE_PRESETS[s.size];
+  const [bw, bh] = dw >= h ? [t.width, t.height] : [t.height, t.width];
+  const k = Math.min(bw / dw, bh / h);
+  const even = (x: number, max: number) => Math.min(max, Math.max(2, Math.round(x / 2) * 2));
+  const [ow, oh] = [even(dw * k, bw), even(h * k, bh)];
+  if (ow * oh <= w * h) return `This clip is already ${w}×${h}: pick a bigger size.`;
+  const need = Math.max(ow / w, oh / h);
+  const ai = [2, 3, 4].find((x) => x * 1.03 >= need) ?? 4;
+  return `${w}×${h} → AI ×${ai} → ${ow}×${oh}`;
+}
+
+function UpscaleSize({ s, set }: { s: StageState; set: (p: Partial<StageState>) => void }) {
+  const summary = useTargetSummary(s);
+  return (
+    <Field label="Size">
+      <Segmented
+        ariaLabel="Scale or target size"
+        value={s.size ? "size" : "scale"}
+        onChange={(v) => set({ size: v === "size" ? "4k" : null })}
+        options={[
+          { value: "scale", label: "Multiply" },
+          { value: "size", label: "Target size" },
+        ]}
+      />
+      {s.size ? (
+        <Segmented
+          ariaLabel="Target size"
+          value={s.size}
+          onChange={(v) => set({ size: v as SizePreset })}
+          options={(Object.keys(SIZE_PRESETS) as SizePreset[]).map((k) => ({ value: k, label: SIZE_PRESETS[k].label }))}
+        />
+      ) : (
+        <Segmented
+          ariaLabel="Upscale factor"
+          value={String(s.scale)}
+          onChange={(v) => set({ scale: Number(v) as 2 | 3 | 4 })}
+          options={[
+            { value: "2", label: "2×" },
+            { value: "3", label: "3×" },
+            { value: "4", label: "4×" },
+          ]}
+        />
+      )}
+      <span className="text-[10px] leading-snug text-fg-subtle">
+        {s.size
+          ? "The picture fills the size and keeps its shape: a 4:3 clip at 4K is 2880×2160. The AI picks ×2, ×3 or ×4; resizing finishes the exact size."
+          : "Every side is multiplied."}
+        {summary && <span className="mt-0.5 block font-mono text-fg-muted">{summary}</span>}
+      </span>
+    </Field>
+  );
+}
+
+function FrameRateOptions({ s, set }: { s: StageState; set: (p: Partial<StageState>) => void }) {
+  const info = useApp((st) => st.drafts.find((d) => d.path === st.selected)?.info ?? null);
+  const src = info ? info.video.avgFrameRate.num / Math.max(1, info.video.avgFrameRate.den) : null;
+  const ntsc = info ? info.video.avgFrameRate.den % 1001 === 0 : false;
+  const out = src == null ? null : s.rateMode === "multiply" ? src * s.factor : s.rateMode === "fps" ? (ntsc ? (s.fps * 1000) / 1001 : s.fps) : src;
+  const f = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
+  return (
+    <Field label="Frame rate">
+      <Segmented
+        ariaLabel="Frame-rate mode"
+        value={s.rateMode}
+        onChange={(v) => set({ rateMode: v })}
+        options={[
+          { value: "multiply", label: "Multiply" },
+          { value: "fps", label: "Target fps" },
+          { value: "slow", label: "Slow motion" },
+        ]}
+      />
+      {s.rateMode === "multiply" && (
+        <Segmented
+          ariaLabel="Interpolation factor"
+          value={String(s.factor)}
+          onChange={(v) => set({ factor: Number(v) as 2 | 3 | 4 })}
+          options={[
+            { value: "2", label: "2×" },
+            { value: "3", label: "3×" },
+            { value: "4", label: "4×" },
+          ]}
+        />
+      )}
+      {s.rateMode === "fps" && (
+        <Segmented
+          ariaLabel="Target frame rate"
+          value={String(s.fps)}
+          onChange={(v) => set({ fps: Number(v) as 30 | 50 | 60 | 120 })}
+          options={[30, 50, 60, 120].map((x) => ({ value: String(x), label: `${x}` }))}
+        />
+      )}
+      {s.rateMode === "slow" && (
+        <Segmented
+          ariaLabel="Slow motion factor"
+          value={String(s.slow)}
+          onChange={(v) => set({ slow: Number(v) as 2 | 4 | 8 })}
+          options={[2, 4, 8].map((x) => ({ value: String(x), label: `${x}× slower` }))}
+        />
+      )}
+      <span className="text-[10px] leading-snug text-fg-subtle">
+        {s.rateMode === "fps"
+          ? "New frames are made between the originals to reach this rate. NTSC clips (23.976, 29.97) get the NTSC rate: 60 becomes 59.94."
+          : s.rateMode === "slow"
+            ? "The clip plays slower at its own frame rate, with new frames in between. The sound, subtitles and chapters are left out."
+            : "Each second gets that many times the frames."}
+        {src != null && out != null && (
+          <span className="mt-0.5 block font-mono text-fg-muted">
+            {f(src)} fps → {f(out)} fps{s.rateMode === "slow" ? `, ${s.slow}× longer` : ""}
+            {s.rateMode === "fps" && out <= src + 0.01 ? " (not higher: pick another rate)" : ""}
+          </span>
+        )}
+      </span>
+    </Field>
+  );
+}
+
+function StabilizeOptions({ s, set }: { s: StageState; set: (p: Partial<StageState>) => void }) {
+  const available = useApp((st) => st.capabilities?.stabilize ?? true);
+  if (!available) {
+    return (
+      <p className="rounded-sm bg-white/4 px-2 py-1.5 text-[11px] leading-relaxed text-fg-muted ring-1 ring-border">
+        This copy of FrameScale's FFmpeg doesn't include vid.stab, so Stabilize isn't available here.
+      </p>
+    );
+  }
+  return (
+    <Field label="Smoothing">
+      <Segmented
+        ariaLabel="Stabilization strength"
+        value={String(Math.min(2, s.strength))}
+        onChange={(v) => set({ strength: Number(v) as 0 | 1 | 2 })}
+        options={[
+          { value: "0", label: "Light" },
+          { value: "1", label: "Medium" },
+          { value: "2", label: "Strong" },
+        ]}
+      />
+      <span className="text-[10px] leading-snug text-fg-subtle">
+        Removes camera shake with vid.stab. FrameScale first measures the camera's motion through the clip (an extra pass), then
+        follows a smoothed path, zooming in slightly to hide the moving edges. Stronger smoothing keeps intentional pans steadier but
+        zooms more. Works in 8 bits, so it isn't meant for HDR clips.
+      </span>
+    </Field>
+  );
+}
+
+/** Import an ESRGAN or Compact checkpoint, and remove the selected imported model. */
+function ImportModel() {
+  const importing = useApp((s) => s.importing);
+  const importModel = useApp((s) => s.importModel);
+  const model = useApp((s) => s.stages.upscale.model);
+  const remove = useApp((s) => s.removeCustomModel);
+  const desktop = backend.kind === "tauri";
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={importing != null}
+          onClick={() => void importModel()}
+          className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-[11px] text-accent ring-1 ring-border hover:bg-white/4 hover:text-accent-hover disabled:opacity-60"
+        >
+          {importing ? <LoaderCircle className="size-3 animate-spin" /> : <FileUp className="size-3" />}
+          {importing ? "Converting…" : "Import a model…"}
+        </button>
+        {model.startsWith(CUSTOM_PREFIX) && (
+          <button
+            type="button"
+            onClick={() => void remove(model)}
+            className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-[11px] text-fg-muted hover:bg-white/4 hover:text-err"
+          >
+            <Trash2 className="size-3" /> Remove
+          </button>
+        )}
+      </div>
+      <span className="text-[10px] leading-snug text-fg-subtle">
+        ESRGAN and Compact (SRVGG) models as .pth or .safetensors, e.g. from OpenModelDB. The file is read as data and never run
+        {desktop ? "" : " (desktop app only)"}.
+      </span>
     </div>
   );
 }

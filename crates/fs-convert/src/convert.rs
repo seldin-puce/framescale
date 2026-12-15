@@ -1,5 +1,6 @@
-//! Build-time conversion of pinned PyTorch weights into ncnn models, so the app
-//! never loads a pickle (`pth` interprets them without executing anything).
+//! Conversion of PyTorch weights into ncnn models, so the app never loads a
+//! pickle (`pth` interprets them without executing anything): the bundled
+//! models at build time, and models the user imports.
 //!
 //! Each architecture writes its ncnn graph by hand, mirroring the official
 //! ncnn exports, and its weights as fp32 (flag 0): two checkpoints of one
@@ -506,7 +507,9 @@ pub fn nafnet(t: &BTreeMap<String, Tensor>, dir: &Path, stem: &str) -> Result<()
 /// Real-ESRGAN's RRDBNet (RealESRGAN_x4plus, RealESRGAN_x2plus): the ×2 and
 /// ×1 variants pixel-unshuffle the input first (ncnn Reorg mode 0 is PyTorch's
 /// channel order), so the 23 RRDBs run at a quarter (×2) of the pixels.
-/// Blobs: `data` (RGB 0–1) → `output`, mirroring the official ncnn export.
+/// Each `conv_upN` doubles the size (two in Real-ESRGAN; one to three in
+/// older ESRGAN models, see `import`). Blobs: `data` (RGB 0–1) → `output`,
+/// mirroring the official ncnn export.
 pub fn rrdb(t: &BTreeMap<String, Tensor>, dir: &Path, stem: &str) -> Result<()> {
     let first = get(t, "conv_first.weight")?;
     let unshuffle = match first.shape.get(1) {
@@ -561,9 +564,12 @@ pub fn rrdb(t: &BTreeMap<String, Tensor>, dir: &Path, stem: &str) -> Result<()> 
     }
     let body = m.conv3(&body, "conv_body", false, 1.0)?;
     let mut x = m.binary(&body, &feat_skip, 0);
-    for up in ["conv_up1", "conv_up2"] {
+    let ups = (1..)
+        .take_while(|k| t.contains_key(&format!("conv_up{k}.weight")))
+        .count();
+    for k in 1..=ups {
         let u = m.up2(&x);
-        x = m.conv3(&u, up, true, 1.0)?;
+        x = m.conv3(&u, &format!("conv_up{k}"), true, 1.0)?;
     }
     let hr = m.conv3(&x, "conv_hr", true, 1.0)?;
     let (w, b) = (get(t, "conv_last.weight")?, get(t, "conv_last.bias")?);

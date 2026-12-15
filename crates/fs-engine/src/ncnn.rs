@@ -702,6 +702,22 @@ fn resolve_sr(
     ))
 }
 
+/// Tile sides an imported graph needs: its pixel-unshuffle factor
+/// (`Reorg 0=n`, RRDBNet ×2 and ×1), else 1.
+fn custom_align(param: &str) -> usize {
+    param
+        .lines()
+        .filter(|l| l.starts_with("Reorg"))
+        .filter_map(|l| {
+            l.split_whitespace()
+                .find_map(|t| t.strip_prefix("0="))
+                .and_then(|v| v.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
 /// RealESRGAN_x2plus, converted at build time (`cargo xtask models`).
 const X2PLUS: &str = "realesrgan-x2plus";
 
@@ -878,7 +894,8 @@ impl NcnnBackend {
         let mut nets: Vec<String> = Vec::new();
         for stage in &plan.stages {
             match stage {
-                StageConfig::Deinterlace { .. } => {} // handled by FFmpeg in the decoder
+                // FFmpeg, in the decoder.
+                StageConfig::Deinterlace { .. } | StageConfig::Stabilize { .. } => {}
                 StageConfig::Denoise { model, strength } => {
                     if model.path.is_some() {
                         return Err(EngineError::Unsupported(
@@ -928,16 +945,35 @@ impl NcnnBackend {
                         models, downloads, *fidelity, &device, threads,
                     )?);
                 }
+                StageConfig::Upscale { model, scale, .. } if model.path.is_some() => {
+                    let dir = Path::new(model.path.as_deref().unwrap_or_default());
+                    let native = usize::from(model.native_scale.ok_or_else(|| {
+                        EngineError::ModelNotFound(format!("{}: no scale recorded", model.id))
+                    })?);
+                    let target = usize::from(*scale);
+                    if !(1..=4).contains(&native) || !(target == native || native == 4) {
+                        return Err(EngineError::Unsupported(format!(
+                            "{} makes ×{native}, not ×{target}",
+                            model.id
+                        )));
+                    }
+                    let (param, bin) = (dir.join("model.param"), dir.join("model.bin"));
+                    let text = std::fs::read_to_string(&param).map_err(|e| {
+                        EngineError::ModelNotFound(format!("{}: {e}", param.display()))
+                    })?;
+                    let align = custom_align(&text);
+                    // RRDBNet (ESRGAN) is the heavy architecture: smaller tiles.
+                    heavy = text.contains("rdb");
+                    let pool = if native == 2 * target { 2 } else { 1 };
+                    nets.push(format!("upscale:{}:x{target}", model.id));
+                    let net = load_sr(&device, threads, &param, &bin, pool)?;
+                    sr = Some(Sr::new(net, native / pool, target, align, slots)?);
+                }
                 StageConfig::Upscale {
                     model,
                     scale,
                     denoise,
                 } => {
-                    if model.path.is_some() {
-                        return Err(EngineError::Unsupported(
-                            "custom upscale models are not supported yet".into(),
-                        ));
-                    }
                     let target = usize::from(*scale);
                     let (param, bin, native) = resolve_sr(models, &model.id, target)?;
                     heavy = native == 4 && model.id.starts_with("realesrgan");
