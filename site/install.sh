@@ -30,6 +30,17 @@ say "Finding the latest FrameScale AI release"
 URL=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
   | grep -o "\"browser_download_url\": *\"[^\"]*_${ARCH}\.dmg\"" \
   | head -n 1 | sed 's/.*"\(https[^"]*\)"/\1/') || true
+if [ -z "${URL:-}" ]; then
+  # The API allows 60 anonymous requests an hour per IP address, which shared
+  # networks (offices, VPNs, CI runners) run out of. The release page's
+  # redirect names the latest tag without that limit, and the assets are named
+  # FrameScale.AI_<version>_<arch>.dmg.
+  TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || true
+  TAG=${TAG##*/}
+  case "$TAG" in
+    v[0-9]*) URL="https://github.com/$REPO/releases/download/$TAG/FrameScale.AI_${TAG#v}_${ARCH}.dmg" ;;
+  esac
+fi
 [ -n "${URL:-}" ] || die "no macOS ($ARCH) download found in the latest release"
 
 TMP=$(mktemp -d)
