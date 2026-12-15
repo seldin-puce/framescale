@@ -33,22 +33,23 @@ dict(
  body="""<h2>What AI upscaling actually does</h2>
 <p>When a player or editor enlarges 1080p to 4K, it interpolates between existing pixels (bicubic or Lanczos). The result is bigger but soft. An AI super-resolution model such as <strong>Real-ESRGAN</strong> was trained on millions of image pairs, so it predicts plausible high-resolution detail: crisp edges, readable text, clean textures and less blocky compression.</p>
 """ + BA + """
-<h2>Which scale to use</h2>
+<h2>What 4K gives each source</h2>
+<p>Choose <strong>Target size → 4K</strong> and FrameScale fits the picture inside 3840×2160, keeping its shape. It picks the AI scale (2×, 3× or 4×) and resizes the last step to the exact size.</p>
 <div class="table-wrap"><table class="table">
-<thead><tr><th>Source</th><th>Scale</th><th>Result</th></tr></thead>
+<thead><tr><th>Source</th><th>AI scale</th><th>4K result</th></tr></thead>
 <tbody>
 <tr><td>1920×1080 (Full HD)</td><td>2×</td><td>3840×2160 (4K UHD)</td></tr>
-<tr><td>1280×720 (HD)</td><td>2×</td><td>2560×1440 (QHD)</td></tr>
-<tr><td>960×540</td><td>4×</td><td>3840×2160 (4K UHD)</td></tr>
-<tr><td>720×576 / 720×480 (DVD, SD)</td><td>4×</td><td>about 2880 pixels wide, beyond Full HD</td></tr>
+<tr><td>1280×720 (HD)</td><td>3×</td><td>3840×2160 (4K UHD)</td></tr>
+<tr><td>1920×800 (2.40:1 film)</td><td>2×</td><td>3840×1600</td></tr>
+<tr><td>720×576 / 720×480 (DVD, SD, 4:3)</td><td>4×</td><td>2880×2160 (4:3 inside the 4K frame)</td></tr>
 </tbody></table></div>
 <h2>Step by step</h2>
 """,
  steps=[INSTALL, ADD,
   ("Turn on Upscale and pick a model",
    "In the pipeline on the right, switch on <strong>Upscale</strong>. For camera footage choose <strong>Real-ESRGAN x4+ (live action)</strong> for the best detail, or <strong>Real-ESRGAN General v3 (live action, fast)</strong> for speed, with a <strong>Noise removal</strong> slider. For anime and cartoons choose <strong>Real-ESRGAN x4+ Anime</strong> or <strong>Real-ESR AnimeVideo v3 (fast)</strong>."),
-  ("Choose 2× or 4×",
-   "Use <strong>2×</strong> for 1080p to 4K and <strong>4×</strong> for low-resolution sources (see the table above)."),
+  ("Choose 4K",
+   "Under <strong>Size</strong>, choose <strong>Target size</strong> and <strong>4K</strong> (or 1080p or 1440p). The line under it shows what your clip becomes. To multiply instead, choose <strong>Multiply</strong> and 2×, 3× or 4×. Letterboxed film? Click <strong>Detect black bars</strong> under <strong>Clip</strong> so the bars aren't upscaled."),
   ("Preview 2 seconds",
    "Drag the marker under the viewer to a busy scene and click <strong>Render 2 s</strong>. A progress bar shows the time left; then compare the result split or side by side, and zoom in to check fine detail."),
   ("Pick the output format",
@@ -98,7 +99,7 @@ dict(
   ("Remove tape noise",
    "Switch on <strong>Denoise</strong> with the <strong>NAFNet (live action, camera noise)</strong> model. Start at <strong>Medium</strong>; use <strong>Low</strong> or <strong>Gentle</strong> to keep more of the tape's grain."),
   ("Upscale to HD",
-   "Switch on <strong>Upscale</strong> with <strong>Real-ESRGAN General v3</strong> and choose <strong>2×</strong> (about 1440×1152) or <strong>4×</strong> for 4K-class output. Keep its Noise removal near 50% if you already denoised."),
+   "Switch on <strong>Upscale</strong> with <strong>Real-ESRGAN General v3</strong> and choose <strong>Target size → 1080p</strong> (1440×1080 for a 4:3 tape) or <strong>4K</strong> (2880×2160). Keep its Noise removal near 50% if you already denoised. The <strong>Restore VHS</strong> preset sets up Deinterlace, Denoise and Upscale in one click."),
   ("Fix faces",
    "Switch on <strong>Face Fix</strong>. Faces in home videos are often only a few dozen pixels tall; CodeFormer restores eyes, mouths and skin. A Fidelity around 0.7 keeps people recognizable."),
   ("Preview, then render",
@@ -130,23 +131,24 @@ dict(
  lead="Frame interpolation creates new in-between frames, so 30 fps video plays at a smooth 60 fps. Modern AI models such as RIFE estimate motion between frames and synthesize the missing ones with far fewer artifacts than a TV's motion smoothing.",
  read="6",
  time="PT10M",
- body="""<h2>Which multiplier gives which frame rate</h2>
+ body="""<h2>Frame rate: target, multiply or slow motion</h2>
 <div class="table-wrap"><table class="table">
-<thead><tr><th>Source</th><th>Multiplier</th><th>Result</th></tr></thead>
+<thead><tr><th>Source</th><th>Setting</th><th>Result</th></tr></thead>
 <tbody>
-<tr><td>30 fps (phones, web)</td><td>2×</td><td>60 fps</td></tr>
-<tr><td>25 fps (PAL)</td><td>2×</td><td>50 fps</td></tr>
-<tr><td>24 fps (film)</td><td>2× / 3×</td><td>48 fps / 72 fps</td></tr>
-<tr><td>30 fps</td><td>4×</td><td>120 fps (slow motion)</td></tr>
+<tr><td>24 fps (film)</td><td>Target fps → 60</td><td>60 fps</td></tr>
+<tr><td>23.976 / 29.97 fps (NTSC)</td><td>Target fps → 60</td><td>59.94 fps</td></tr>
+<tr><td>25 fps (PAL)</td><td>Target fps → 50, or Multiply 2×</td><td>50 fps</td></tr>
+<tr><td>30 fps (phones, web)</td><td>Target fps → 120, or Multiply 4×</td><td>120 fps</td></tr>
+<tr><td>60 fps</td><td>Slow motion 4× slower</td><td>60 fps, four times as long</td></tr>
 </tbody></table></div>
-<p>FrameScale multiplies the frame rate by 2, 3 or 4. Interlaced sources (VHS, DV, broadcast) already reach 50 or 60 fps with <strong>Deinterlace → Double rate</strong>, without synthesizing frames.</p>
+<p>With a target rate, RIFE makes each new frame at its exact moment between two originals, so 24 → 60 fps is smooth even though 60 isn't a multiple of 24. Interlaced sources (VHS, DV, broadcast) already reach 50 or 60 fps with <strong>Deinterlace → Double rate</strong>, without synthesizing frames.</p>
 <h2>Step by step</h2>
 """,
  steps=[INSTALL, ADD,
   ("Turn on Interpolate",
    "Switch on <strong>Interpolate</strong>. The default model, <strong>RIFE 4.25</strong>, is the current recommendation of RIFE's authors for most footage, live action and anime alike. RIFE 4.26 and 4.22 lite are also included."),
-  ("Choose the multiplier",
-   "Set <strong>Frame-rate multiplier</strong> to <strong>2×</strong> for 30→60 or 25→50 fps, or higher for slow motion."),
+  ("Choose the frame rate",
+   "Under <strong>Frame rate</strong>, choose <strong>Target fps</strong> and <strong>60</strong> (or 30, 50, 120). <strong>Multiply</strong> gives 2×, 3× or 4× the source rate; <strong>Slow motion</strong> plays the clip 2, 4 or 8 times slower, without the sound."),
   ("Check scene-cut sensitivity",
    "At hard cuts FrameScale holds the frame instead of morphing two different shots into each other. Lower the <strong>Scene-cut sensitivity</strong> value to catch more cuts if you see blended frames at edits."),
   ("Preview and render",
@@ -162,8 +164,8 @@ dict(
 """,
  faq=[
   ("Is AI frame interpolation better than TV motion smoothing?", "Usually yes. RIFE estimates motion with a neural network trained for this task and runs offline at full quality, so it produces fewer artifacts than real-time TV processing."),
-  ("Can I convert 24 fps to 60 fps?", "FrameScale multiplies by 2, 3 or 4, so 24 fps becomes 48 or 72 fps. For 60 fps output, 30 fps sources (×2) are the natural fit."),
-  ("Does interpolation affect audio?", "No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change."),
+  ("Can I convert 24 fps to 60 fps?", "Yes. Choose Target fps → 60: RIFE makes each new frame at its exact moment between two originals, so the motion stays even. NTSC film (23.976 fps) becomes 59.94 fps."),
+  ("Does interpolation affect audio?", "No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change. Slow motion is the exception: the clip gets longer, so it's rendered without sound."),
   ("Which RIFE model should I use?", "RIFE 4.25 is the default and the best choice for most footage. RIFE 4.22 lite is lighter for older GPUs; RIFE 4.6 is the classic model."),
  ],
 ),
@@ -180,10 +182,12 @@ dict(
 <div class="table-wrap"><table class="table">
 <thead><tr><th>Task</th><th>FrameScale AI</th></tr></thead>
 <tbody>
-<tr><td>AI upscaling (2×, 4×, up to 4K and beyond)</td><td>Real-ESRGAN x4+, General v3, Anime and AnimeVideo v3</td></tr>
+<tr><td>AI upscaling (2×, 3×, 4×, or to 1080p, 1440p or 4K)</td><td>Real-ESRGAN x4+, General v3, Anime and AnimeVideo v3, or your own ESRGAN and Compact models (.pth, .safetensors)</td></tr>
 <tr><td>Denoising</td><td>NAFNet (camera noise), Real-CUGAN (anime)</td></tr>
 <tr><td>Face restoration</td><td>CodeFormer with automatic face detection</td></tr>
-<tr><td>Frame interpolation / 60 fps</td><td>RIFE 4.25, 4.26, 4.22 lite and 4.6, scene-cut aware</td></tr>
+<tr><td>Frame interpolation / 60 fps / slow motion</td><td>RIFE 4.25, 4.26, 4.22 lite and 4.6, to any target rate (24 → 60 fps) or up to 8× slower, scene-cut aware</td></tr>
+<tr><td>Stabilization</td><td>vid.stab, light to strong</td></tr>
+<tr><td>Trim and crop</td><td>Render part of a clip; black bars detected and removed</td></tr>
 <tr><td>Deinterlacing</td><td>BWDIF, same or double rate</td></tr>
 <tr><td>HDR</td><td>HDR10 and HLG carried through</td></tr>
 <tr><td>Output</td><td>HEVC 10-bit, AV1 10-bit, H.264; ProRes on macOS</td></tr>
