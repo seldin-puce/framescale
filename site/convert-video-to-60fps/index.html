@@ -114,8 +114,8 @@
    {
     "@type": "HowToStep",
     "position": 4,
-    "name": "Choose the multiplier",
-    "text": "Set Frame-rate multiplier to 2× for 30→60 or 25→50 fps, or higher for slow motion.",
+    "name": "Choose the frame rate",
+    "text": "Under Frame rate, choose Target fps and 60 (or 30, 50, 120). Multiply gives 2×, 3× or 4× the source rate; Slow motion plays the clip 2, 4 or 8 times slower, without the sound.",
     "url": "https://framescale.org/convert-video-to-60fps/#step-4"
    },
    {
@@ -151,7 +151,7 @@
     "name": "Can I convert 24 fps to 60 fps?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "FrameScale multiplies by 2, 3 or 4, so 24 fps becomes 48 or 72 fps. For 60 fps output, 30 fps sources (×2) are the natural fit."
+     "text": "Yes. Choose Target fps → 60: RIFE makes each new frame at its exact moment between two originals, so the motion stays even. NTSC film (23.976 fps) becomes 59.94 fps."
     }
    },
    {
@@ -159,7 +159,7 @@
     "name": "Does interpolation affect audio?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change."
+     "text": "No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change. Slow motion is the exception: the clip gets longer, so it's rendered without sound."
     }
    },
    {
@@ -193,23 +193,24 @@
 <h1>How to convert video to 60 fps with AI frame interpolation</h1>
 <p class="meta">Updated November 2026 · 6 min read</p>
 <p class="lead">Frame interpolation creates new in-between frames, so 30 fps video plays at a smooth 60 fps. Modern AI models such as RIFE estimate motion between frames and synthesize the missing ones with far fewer artifacts than a TV's motion smoothing.</p>
-<h2>Which multiplier gives which frame rate</h2>
+<h2>Frame rate: target, multiply or slow motion</h2>
 <div class="table-wrap"><table class="table">
-<thead><tr><th>Source</th><th>Multiplier</th><th>Result</th></tr></thead>
+<thead><tr><th>Source</th><th>Setting</th><th>Result</th></tr></thead>
 <tbody>
-<tr><td>30 fps (phones, web)</td><td>2×</td><td>60 fps</td></tr>
-<tr><td>25 fps (PAL)</td><td>2×</td><td>50 fps</td></tr>
-<tr><td>24 fps (film)</td><td>2× / 3×</td><td>48 fps / 72 fps</td></tr>
-<tr><td>30 fps</td><td>4×</td><td>120 fps (slow motion)</td></tr>
+<tr><td>24 fps (film)</td><td>Target fps → 60</td><td>60 fps</td></tr>
+<tr><td>23.976 / 29.97 fps (NTSC)</td><td>Target fps → 60</td><td>59.94 fps</td></tr>
+<tr><td>25 fps (PAL)</td><td>Target fps → 50, or Multiply 2×</td><td>50 fps</td></tr>
+<tr><td>30 fps (phones, web)</td><td>Target fps → 120, or Multiply 4×</td><td>120 fps</td></tr>
+<tr><td>60 fps</td><td>Slow motion 4× slower</td><td>60 fps, four times as long</td></tr>
 </tbody></table></div>
-<p>FrameScale multiplies the frame rate by 2, 3 or 4. Interlaced sources (VHS, DV, broadcast) already reach 50 or 60 fps with <strong>Deinterlace → Double rate</strong>, without synthesizing frames.</p>
+<p>With a target rate, RIFE makes each new frame at its exact moment between two originals, so 24 → 60 fps is smooth even though 60 isn't a multiple of 24. Interlaced sources (VHS, DV, broadcast) already reach 50 or 60 fps with <strong>Deinterlace → Double rate</strong>, without synthesizing frames.</p>
 <h2>Step by step</h2>
 
 <ol class="steps">
   <li id="step-1"><strong>Install FrameScale AI.</strong> Download the installer for Windows, macOS or Linux from the <a href="/#download">download section</a> and install it. It is free, needs no account, and runs entirely on your computer.</li>
   <li id="step-2"><strong>Add your video.</strong> Open FrameScale AI and drag your clip onto <strong>Drop videos here</strong>. It reads anything FFmpeg can decode: MP4, MKV, MOV, AVI, MPEG-2, ProRes and more.</li>
   <li id="step-3"><strong>Turn on Interpolate.</strong> Switch on <strong>Interpolate</strong>. The default model, <strong>RIFE 4.25</strong>, is the current recommendation of RIFE's authors for most footage, live action and anime alike. RIFE 4.26 and 4.22 lite are also included.</li>
-  <li id="step-4"><strong>Choose the multiplier.</strong> Set <strong>Frame-rate multiplier</strong> to <strong>2×</strong> for 30→60 or 25→50 fps, or higher for slow motion.</li>
+  <li id="step-4"><strong>Choose the frame rate.</strong> Under <strong>Frame rate</strong>, choose <strong>Target fps</strong> and <strong>60</strong> (or 30, 50, 120). <strong>Multiply</strong> gives 2×, 3× or 4× the source rate; <strong>Slow motion</strong> plays the clip 2, 4 or 8 times slower, without the sound.</li>
   <li id="step-5"><strong>Check scene-cut sensitivity.</strong> At hard cuts FrameScale holds the frame instead of morphing two different shots into each other. Lower the <strong>Scene-cut sensitivity</strong> value to catch more cuts if you see blended frames at edits.</li>
   <li id="step-6"><strong>Preview and render.</strong> Click <strong>Render 2 s</strong> on a scene with fast motion, play the preview, then click <strong>Render</strong>. Audio stays in sync.</li>
 </ol>
@@ -230,11 +231,11 @@
   </details>
   <details>
     <summary>Can I convert 24 fps to 60 fps?</summary>
-    <p>FrameScale multiplies by 2, 3 or 4, so 24 fps becomes 48 or 72 fps. For 60 fps output, 30 fps sources (×2) are the natural fit.</p>
+    <p>Yes. Choose Target fps → 60: RIFE makes each new frame at its exact moment between two originals, so the motion stays even. NTSC film (23.976 fps) becomes 59.94 fps.</p>
   </details>
   <details>
     <summary>Does interpolation affect audio?</summary>
-    <p>No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change.</p>
+    <p>No. The audio is copied unchanged and stays in sync, because the duration of the video doesn't change. Slow motion is the exception: the clip gets longer, so it's rendered without sound.</p>
   </details>
   <details>
     <summary>Which RIFE model should I use?</summary>

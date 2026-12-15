@@ -122,7 +122,7 @@
     "@type": "HowToStep",
     "position": 5,
     "name": "Upscale to HD",
-    "text": "Switch on Upscale with Real-ESRGAN General v3 and choose 2× (about 1440×1152) or 4× for 4K-class output. Keep its Noise removal near 50% if you already denoised.",
+    "text": "Switch on Upscale with Real-ESRGAN General v3 and choose Target size → 1080p (1440×1080 for a 4:3 tape) or 4K (2880×2160). Keep its Noise removal near 50% if you already denoised. The Restore VHS preset sets up Deinterlace, Denoise and Upscale in one click.",
     "url": "https://framescale.org/restore-vhs-tapes/#step-5"
    },
    {
@@ -227,7 +227,7 @@
   <li id="step-2"><strong>Add your video.</strong> Open FrameScale AI and drag your clip onto <strong>Drop videos here</strong>. It reads anything FFmpeg can decode: MP4, MKV, MOV, AVI, MPEG-2, ProRes and more.</li>
   <li id="step-3"><strong>Deinterlace at double rate.</strong> Switch on <strong>Deinterlace</strong> (BWDIF, motion adaptive) and choose <strong>Double rate</strong>. Each field becomes a full frame, so PAL tapes play at 50 fps and NTSC at 60 fps, with the fluid motion of the original.</li>
   <li id="step-4"><strong>Remove tape noise.</strong> Switch on <strong>Denoise</strong> with the <strong>NAFNet (live action, camera noise)</strong> model. Start at <strong>Medium</strong>; use <strong>Low</strong> or <strong>Gentle</strong> to keep more of the tape's grain.</li>
-  <li id="step-5"><strong>Upscale to HD.</strong> Switch on <strong>Upscale</strong> with <strong>Real-ESRGAN General v3</strong> and choose <strong>2×</strong> (about 1440×1152) or <strong>4×</strong> for 4K-class output. Keep its Noise removal near 50% if you already denoised.</li>
+  <li id="step-5"><strong>Upscale to HD.</strong> Switch on <strong>Upscale</strong> with <strong>Real-ESRGAN General v3</strong> and choose <strong>Target size → 1080p</strong> (1440×1080 for a 4:3 tape) or <strong>4K</strong> (2880×2160). Keep its Noise removal near 50% if you already denoised. The <strong>Restore VHS</strong> preset sets up Deinterlace, Denoise and Upscale in one click.</li>
   <li id="step-6"><strong>Fix faces.</strong> Switch on <strong>Face Fix</strong>. Faces in home videos are often only a few dozen pixels tall; CodeFormer restores eyes, mouths and skin. A Fidelity around 0.7 keeps people recognizable.</li>
   <li id="step-7"><strong>Preview, then render.</strong> Move the marker to a scene with faces and motion, click <strong>Render 2 s</strong>, compare, adjust, then click <strong>Render</strong>. The 4:3 aspect ratio, audio and chapters are kept.</li>
 </ol>
