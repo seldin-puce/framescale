@@ -52,8 +52,8 @@ of everything GPL inside it:
 - FrameScale itself: the tagged commit on GitHub (link it in the release notes).
 - FFmpeg + its GPL dependencies at the pinned versions: attach a source archive
   to the GitHub release. For Windows/Linux that's the FFmpeg source at
-  `n8.1.3-32-g760d10603e` plus BtbN/FFmpeg-Builds at tag
-  `autobuild-2026-11-02-12-51` (its scripts pin every dependency). For macOS
+  `n8.1.4-24-ge1b5b997de` plus FFmpeg-Builds (BtbN's) at tag
+  `autobuild-2026-12-15-12-47` (its scripts pin every dependency). For macOS
   it's the tarballs listed under `[ffmpeg.source]` in `third_party/manifest.toml`.
 - Attaching the archives beats a written offer: it's simpler and lasts as long
   as the release does. The release workflow does this automatically: its
