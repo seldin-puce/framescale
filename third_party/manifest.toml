@@ -22,7 +22,7 @@ license = "GPL-3.0-or-later"
 [ffmpeg.gate]
 # --enable-nonfree builds are not redistributable at all.
 forbidden_configure_flags = ["--enable-nonfree"]
-required_filters = ["zscale", "scdet", "vfrdet", "idet", "bwdif", "fps", "format"]
+required_filters = ["zscale", "scdet", "vfrdet", "idet", "bwdif", "fps", "format", "cropdetect", "vidstabdetect", "vidstabtransform"]
 required_encoders_common = ["libsvtav1", "libx265", "ffv1"]
 required_decoders_common = ["libdav1d", "hevc", "h264", "prores", "vp9"]
 

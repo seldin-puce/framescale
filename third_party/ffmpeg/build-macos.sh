@@ -80,8 +80,11 @@ cmake --build "$WORK/x265/build" -j "$JOBS" && cmake --install "$WORK/x265/build
 
 # --- vid.stab (GPL-2.0+) — the Stabilize stage (vidstabdetect/vidstabtransform) --
 # No OpenMP in Apple clang. SSE2 is decided by the target, not the build host.
+# vid.stab 1.1.1 asks for CMake 2.8.5, which CMake 4 refuses without the
+# policy minimum (the macOS runners have CMake 4).
 unpack vidstab vidstab.tar.gz
 cmake -S "$WORK/vidstab" -B "$WORK/vidstab/build" -G Ninja \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DBUILD_SHARED_LIBS=OFF -DUSE_OMP=OFF \
   -DSSE2_FOUND="$([[ $ARCH == x86_64 ]] && echo ON || echo OFF)"
