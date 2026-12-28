@@ -20,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        # xcode-27 is GitHub's macOS 27 image (issue #2 was reported on 27).
+        os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -37,4 +38,13 @@ jobs:
             echo "::error::quarantine flag left on the app"; exit 1
           fi
       - name: The window comes on screen
+        env:
+          DIAG_DIR: ${{ runner.temp }}/window-diag
         run: scripts/macos-window-check.sh "/Applications/FrameScale AI.app"
+      - name: Keep the diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-diag-${{ matrix.os }}
+          path: ${{ runner.temp }}/window-diag
+          if-no-files-found: ignore

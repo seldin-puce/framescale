@@ -13,12 +13,23 @@ import CoreGraphics
 import Foundation
 
 // Exit 0 if the process has a normal (layer 0) window on screen.
+// With "all", list every window it owns, on screen or not, and exit 0.
 let pid = Int32(CommandLine.arguments[1])!
-let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-    as? [[String: Any]] ?? []
-let mine = all.filter {
-    ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+let listAll = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "all"
+let options: CGWindowListOption = listAll ? [.optionAll] : [.optionOnScreenOnly, .excludeDesktopElements]
+let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+let owned = windows.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }
+if listAll {
+    if owned.isEmpty { print("(the app owns no windows)") }
+    for w in owned {
+        print("layer \(w[kCGWindowLayer as String] ?? "?")",
+              "onscreen \(w[kCGWindowIsOnscreen as String] ?? false)",
+              "alpha \(w[kCGWindowAlpha as String] ?? "?")",
+              "bounds \(w[kCGWindowBounds as String] ?? "?")")
+    }
+    exit(0)
 }
+let mine = owned.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }
 for w in mine { print("on screen:", w[kCGWindowBounds as String] ?? "?") }
 exit(mine.isEmpty ? 1 : 0)
 SWIFT
@@ -28,10 +39,25 @@ swiftc -O -o "$WORK/windows" "$WORK/windows.swift"
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true' EXIT
 
+# On failure: what the app printed, which windows it owns, what macOS logged
+# about it (WebKit, AppKit), and a screenshot. DIAG_DIR keeps them for upload.
+DIAG="${DIAG_DIR:-$WORK/diag}"
+diagnose() {
+  mkdir -p "$DIAG"
+  echo "--- app output"; cat "$WORK/app.log"; cp "$WORK/app.log" "$DIAG/"
+  echo "--- windows the app owns"; "$WORK/windows" "$PID" all || true
+  log show --last 3m --style compact --info --debug \
+    --predicate "processID == $PID OR process CONTAINS[c] \"webkit\" OR process CONTAINS[c] \"WebContent\"" \
+    > "$DIAG/system.log" 2>&1 || true
+  echo "--- system log about the app (last 80 of $(wc -l < "$DIAG/system.log") lines)"
+  grep -v -E '^Timestamp|^Filtering' "$DIAG/system.log" | tail -80 || true
+  screencapture -x "$DIAG/screen.png" 2>/dev/null || true
+}
+
 for i in $(seq 1 30); do
   if ! kill -0 "$PID" 2>/dev/null; then
     echo "::error::the app exited before showing a window"
-    cat "$WORK/app.log"
+    diagnose
     exit 1
   fi
   if "$WORK/windows" "$PID"; then
@@ -46,5 +72,5 @@ for i in $(seq 1 30); do
   sleep 1
 done
 echo "::error::no window on screen after 30 s"
-cat "$WORK/app.log"
+diagnose
 exit 1
