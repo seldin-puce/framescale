@@ -160,6 +160,12 @@ Pick the file for your system:
 | Linux, Debian / Ubuntu | `…_amd64.deb` |
 | Linux, Fedora / openSUSE | `…x86_64.rpm` |
 
+On Windows you can also install it with [winget](https://learn.microsoft.com/windows/package-manager/winget/):
+
+```powershell
+winget install --id FrameScale.FrameScaleAI -e
+```
+
 Each release also carries `ffmpeg-gpl-sources.tar`, the source code of the
 bundled FFmpeg (a GPL requirement). You don't need it to run the app. How
 releases are built and signed, and what the app sends over the network

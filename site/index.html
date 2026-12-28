@@ -41,7 +41,7 @@
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Video enhancement",
   "operatingSystem": "Windows 10, Windows 11, macOS 12+, Linux",
-  "softwareVersion": "0.2.0",
+  "softwareVersion": "0.2.3",
   "license": "https://www.gnu.org/licenses/gpl-3.0.html",
   "isAccessibleForFree": true,
   "offers": {
@@ -339,6 +339,11 @@
           <p>Windows 10 and 11, 64-bit. Installs per user, no admin rights.</p>
           <div class="files">
             <a href="https://github.com/seldin-puce/framescale/releases/latest" data-asset="_x64-setup.exe">Download installer <small>.exe</small></a>
+            <span class="or">or install with <a href="https://learn.microsoft.com/windows/package-manager/winget/">winget</a>: right-click the Start button, open <b>Terminal</b> (or PowerShell) and paste</span>
+            <div class="cmd">
+              <code id="win-cmd">winget install --id FrameScale.FrameScaleAI -e</code>
+              <button type="button" class="copy" data-copy="win-cmd" aria-label="Copy the winget command">Copy</button>
+            </div>
           </div>
         </div>
         <div class="card">
