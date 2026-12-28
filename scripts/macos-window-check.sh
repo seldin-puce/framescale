@@ -62,6 +62,7 @@ for i in $(seq 1 30); do
   fi
   if "$WORK/windows" "$PID"; then
     echo "window on screen after ${i}s"
+    grep -E "page load|didn't show the window" "$WORK/app.log" || true
     # The UI should have shown it; the host's fallback doing it means the UI
     # never got to its first paint.
     if grep -q "didn't show the window in time" "$WORK/app.log"; then

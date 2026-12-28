@@ -3,9 +3,17 @@ name: macOS installer
 # Runs site/install.sh (the `curl … | bash` installer) on a clean macOS
 # runner against the latest release, the way users run it, checks the app
 # lands in /Applications, and launches it to check its window comes on screen.
+#
+# Before publishing a release, run the window check on its draft instead:
+#   gh workflow run installer.yml -f tag=vX.Y.Z
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Check this draft release's Apple Silicon build instead of the published one"
+        required: false
+        default: ""
   push:
     paths:
       - site/install.sh
@@ -17,6 +25,7 @@ permissions:
 
 jobs:
   install:
+    if: inputs.tag == ''
     strategy:
       fail-fast: false
       matrix:
@@ -46,5 +55,41 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: window-diag-${{ matrix.os }}
+          path: ${{ runner.temp }}/window-diag
+          if-no-files-found: ignore
+
+  draft:
+    if: inputs.tag != ''
+    permissions:
+      contents: write # draft releases are only visible with write access
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the draft's Apple Silicon build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*_aarch64.dmg' -D "$RUNNER_TEMP/dmg"
+          mnt="$RUNNER_TEMP/mnt"
+          # The image carries the license as an agreement: page through, accept.
+          printf 'qy\n' | hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP"/dmg/*.dmg >/dev/null
+          ditto "$mnt/FrameScale AI.app" "/Applications/FrameScale AI.app"
+          hdiutil detach -quiet "$mnt"
+          codesign --verify --deep --strict "/Applications/FrameScale AI.app" && echo "signature ok"
+          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "/Applications/FrameScale AI.app/Contents/Info.plist"
+      - name: The window comes on screen
+        env:
+          DIAG_DIR: ${{ runner.temp }}/window-diag
+        run: scripts/macos-window-check.sh "/Applications/FrameScale AI.app"
+      - name: Keep the diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-diag-draft-${{ matrix.os }}
           path: ${{ runner.temp }}/window-diag
           if-no-files-found: ignore
