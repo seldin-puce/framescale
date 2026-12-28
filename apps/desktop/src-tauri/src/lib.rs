@@ -46,6 +46,15 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // For startup reports (issue #2): whether the UI's page loaded at all.
+        .on_page_load(|webview, payload| {
+            tracing::info!(
+                webview = webview.label(),
+                event = ?payload.event(),
+                url = %payload.url(),
+                "page load"
+            );
+        })
         .register_asynchronous_uri_scheme_protocol("fs", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
