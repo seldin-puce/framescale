@@ -1,8 +1,8 @@
 name: macOS installer
 
 # Runs site/install.sh (the `curl … | bash` installer) on a clean macOS
-# runner against the latest release, the way users run it, and checks the
-# app lands in /Applications.
+# runner against the latest release, the way users run it, checks the app
+# lands in /Applications, and launches it to check its window comes on screen.
 
 on:
   workflow_dispatch:
@@ -10,13 +10,18 @@ on:
     paths:
       - site/install.sh
       - .github/workflows/installer.yml
+      - scripts/macos-window-check.sh
 
 permissions:
   contents: read
 
 jobs:
   install:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - name: Install through a pipe, as users do
@@ -31,3 +36,5 @@ jobs:
           if xattr -p com.apple.quarantine "/Applications/FrameScale AI.app" 2>/dev/null; then
             echo "::error::quarantine flag left on the app"; exit 1
           fi
+      - name: The window comes on screen
+        run: scripts/macos-window-check.sh "/Applications/FrameScale AI.app"
