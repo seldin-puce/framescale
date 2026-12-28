@@ -125,7 +125,8 @@ pub async fn probe_media(state: S<'_>, paths: Vec<String>) -> R<Vec<ProbeResult>
 }
 
 #[tauri::command]
-pub fn enqueue_jobs(state: S<'_>, mut specs: Vec<JobSpec>) -> R<Vec<JobId>> {
+pub fn enqueue_jobs(app: tauri::AppHandle, state: S<'_>, mut specs: Vec<JobSpec>) -> R<Vec<JobId>> {
+    use tauri::Manager;
     for spec in &mut specs {
         validate_pipeline(&spec.pipeline)?;
         models_ready(&state, &spec.pipeline)?;
@@ -150,8 +151,21 @@ pub fn enqueue_jobs(state: S<'_>, mut specs: Vec<JobSpec>) -> R<Vec<JobId>> {
         .filter(|j| !matches!(j.state, JobState::Done | JobState::Cancelled))
         .map(|j| j.spec.output.path)
         .collect();
+    let videos = app.path().video_dir().ok();
     for spec in &mut specs {
-        spec.output.path = unique_output(&spec.output.path, &taken);
+        let out =
+            crate::portal::safe_output(&spec.output.path, videos.as_deref()).ok_or_else(|| {
+                err(
+                    "invalidOutput",
+                    "FrameScale can't save next to a video opened through the file portal, \
+                     and it can't write to your Videos folder. Choose an output folder in \
+                     the Output settings.",
+                )
+            })?;
+        if out != spec.output.path {
+            tracing::info!(from = %spec.output.path, to = %out, "output moved out of a portal document folder");
+        }
+        spec.output.path = unique_output(&out, &taken);
         taken.insert(spec.output.path.clone());
     }
     let mut ids = Vec::with_capacity(specs.len());

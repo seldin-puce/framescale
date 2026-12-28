@@ -1,7 +1,7 @@
 import { CircleCheck, Coffee, ExternalLink, FolderOpen, Play, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { backend } from "@/ipc";
-import { basename, prettyDir } from "@/lib/format";
+import { basename, dirname, inPortalDocumentFolder, prettyDir } from "@/lib/format";
 import { LINKS } from "@/lib/links";
 import { useApp } from "@/stores/app";
 
@@ -17,9 +17,13 @@ export function CompletionCard() {
   const dismissed = useApp((s) => s.completedDismissed);
   const job = useApp((s) => (s.completed ? s.jobs[s.completed] : undefined));
   const nudge = useApp((s) => s.nudge);
+  const outputDir = useApp((s) => s.outputDir);
   const { dismissCompleted, dismissNudge, openOutput, revealOutput, playCompare } = useApp.getState();
   const show = !!id && !!job && job.state === "done" && !dismissed;
   const out = job?.spec.output.path ?? "";
+  const input = job?.spec.input ?? "";
+  // "Next to the source" wasn't possible: the host saved it in Videos.
+  const moved = outputDir === null && inPortalDocumentFolder(input) && dirname(out) !== dirname(input);
 
   const btn =
     "flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-accent";
@@ -49,6 +53,11 @@ export function CompletionCard() {
                 <p className="truncate text-[11px] text-fg-subtle" title={out}>
                   in {prettyDir(out)}
                 </p>
+                {moved && (
+                  <p className="mt-1 text-[11px] text-fg-muted">
+                    Saved in Videos: FrameScale can't create files next to a video opened through the file portal. To save elsewhere, pick a folder under Output → Save to.
+                  </p>
+                )}
               </div>
               <button type="button" aria-label="Dismiss" onClick={dismissCompleted} className="rounded-sm p-0.5 text-fg-subtle hover:bg-white/6 hover:text-fg">
                 <X className="size-3.5" />

@@ -50,6 +50,15 @@ export function prettyDir(path: string): string {
   return d.replace(/^\/(home|Users)\/[^/]+/, "~");
 }
 
+/**
+ * A file directly inside a document-portal folder, as a Flatpak's file
+ * chooser hands them out. Nothing can be created next to it, so the host
+ * saves its output in the Videos folder instead (`portal.rs`).
+ */
+export function inPortalDocumentFolder(path: string): boolean {
+  return /^\/run\/(flatpak|user\/\d+)\/doc\/[^/]+\/[^/]+$/.test(path);
+}
+
 /** `/a/b/clip.mov` + `4k_60fps` → `<dir or /a/b>/clip_framescale_4k_60fps.mkv` */
 export function outputPathFor(input: string, tag: string, ext: string, outputDir?: string | null): string {
   const sep = input.includes("\\") ? "\\" : "/";

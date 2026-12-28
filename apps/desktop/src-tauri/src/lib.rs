@@ -9,6 +9,7 @@ mod commands;
 mod custom_models;
 mod downloads;
 mod paths;
+mod portal;
 mod protocol;
 mod queue;
 mod settings;
