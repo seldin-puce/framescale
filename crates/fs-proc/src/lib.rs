@@ -13,11 +13,39 @@
 
 mod ledger;
 
+use std::ffi::OsStr;
 use std::io;
 use std::process::Command;
 use std::time::Duration;
 
 pub use ledger::{Ledger, LedgerEntry};
+
+/// A [`Command`] that never opens a console window on Windows.
+///
+/// Every program the app starts goes through here: on Windows, a console
+/// program started from a GUI app gets a terminal window of its own unless it
+/// is created with `CREATE_NO_WINDOW`, so each ffprobe call for each added
+/// video would flash one. Clippy's `disallowed-methods` (clippy.toml) rejects
+/// `Command::new` elsewhere. Add [`prepare`] when the child should also lead
+/// its own process tree.
+#[allow(clippy::disallowed_methods)] // the one place allowed to call it
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    hide_window(&mut cmd);
+    cmd
+}
+
+/// Windows: start `cmd` without a console window. Elsewhere: nothing to do.
+pub fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
 
 /// Configure `cmd` so the child leads a new process tree tied to our lifetime.
 ///
@@ -49,13 +77,9 @@ pub fn prepare(cmd: &mut Command) {
             }
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window flashes for sidecars.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    // No console window flashes for sidecars, even if `cmd` didn't come from
+    // [`command`].
+    hide_window(cmd);
 }
 
 /// A handle to a child's whole process tree.
@@ -272,7 +296,7 @@ mod tests {
     fn group_kill_takes_down_grandchildren() {
         // sh spawns a grandchild `sleep`, then waits. Killing the group must
         // kill both, otherwise the grandchild would be the classic zombie FFmpeg.
-        let mut cmd = Command::new("sh");
+        let mut cmd = command("sh");
         cmd.args(["-c", "sleep 30 & echo $!; wait"])
             .stdout(Stdio::piped());
         prepare(&mut cmd);

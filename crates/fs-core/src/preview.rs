@@ -137,7 +137,7 @@ pub async fn render(
     if let Some(st) = &planned.decode.stabilize {
         std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
         let argv = fs_media::argv::stabilize_detect(&planned.decode, st);
-        let mut cmd = std::process::Command::new(&tools.ffmpeg);
+        let mut cmd = fs_proc::command(&tools.ffmpeg);
         cmd.args(argv.as_slice())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -172,7 +172,7 @@ pub async fn render(
     };
     report(false, 0, 0.0);
 
-    let mut cmd = std::process::Command::new(&tools.worker);
+    let mut cmd = fs_proc::command(&tools.worker);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -303,7 +303,7 @@ pub async fn thumbnail(
     let at = (info.duration_s * 0.1).min(30.0);
     let tmp = root.join(format!("{key}.tmp.jpg"));
     let argv = fs_media::argv::thumbnail(input, info.video.index, at, &info.video.color, 320, &tmp);
-    let mut cmd = std::process::Command::new(ffmpeg);
+    let mut cmd = fs_proc::command(ffmpeg);
     cmd.args(argv.as_slice())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -54,13 +54,8 @@ impl StderrLog {
 /// FFmpeg children stay in the worker's process group (no `fs_proc::prepare`),
 /// so killing the worker's group takes them down too.
 fn command(ffmpeg: &str, argv: &Argv) -> Command {
-    let mut c = Command::new(ffmpeg);
+    let mut c = fs_proc::command(ffmpeg);
     c.args(argv.as_slice());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     c
 }
 

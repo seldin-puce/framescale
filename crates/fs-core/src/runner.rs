@@ -143,7 +143,7 @@ impl Ctx<'_> {
         &mut self,
         argv: &fs_media::Argv,
     ) -> Result<Result<(String, String), String>, Cancelled> {
-        let mut cmd = std::process::Command::new(&self.svc.ffmpeg);
+        let mut cmd = fs_proc::command(&self.svc.ffmpeg);
         cmd.args(argv.as_slice())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -572,7 +572,7 @@ async fn run_worker_once(
     start: StartPoint,
 ) -> Result<(WorkerExit, Intent), String> {
     let id = ctx.id;
-    let mut cmd = std::process::Command::new(&ctx.svc.worker);
+    let mut cmd = fs_proc::command(&ctx.svc.worker);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

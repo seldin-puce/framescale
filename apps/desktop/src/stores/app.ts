@@ -23,6 +23,7 @@ import type {
 import { create } from "zustand";
 import { backend, isCmdError, type Capabilities, type CustomModel, type HardwareInfo, type UpdateInfo } from "@/ipc";
 import { outputPathFor } from "@/lib/format";
+import { runPool } from "@/lib/pool";
 import { loadPresets, savePresets, type Preset } from "@/lib/presets";
 import { supportNudge } from "@/lib/support";
 
@@ -288,6 +289,8 @@ export interface OutputState {
 interface AppStore {
   hardware: HardwareInfo | null;
   drafts: Draft[];
+  /** Added files still being read (ffprobe); `null` when none are. */
+  adding: { done: number; total: number } | null;
   jobs: Record<JobId, JobSummary>;
   progress: Record<JobId, JobProgress>;
   warnings: Record<JobId, string[]>;
@@ -458,6 +461,7 @@ function saveSettings(s: Pick<AppStore, "stages" | "selectedStage" | "output" | 
 export const useApp = create<AppStore>()((set, get) => ({
   hardware: null,
   drafts: [],
+  adding: null,
   jobs: {},
   progress: {},
   confirmStop: null,
@@ -599,17 +603,32 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   async addFiles(paths) {
     const known = new Set(get().drafts.map((d) => d.path));
-    const fresh = paths.filter((p) => !known.has(p));
+    const fresh = [...new Set(paths)].filter((p) => !known.has(p));
     if (!fresh.length) return;
-    set((s) => ({ drafts: [...s.drafts, ...fresh.map((path) => ({ path, info: null, error: null }))] }));
-    const results = await backend.probeMedia(fresh);
     set((s) => ({
-      drafts: s.drafts.map((d) => {
-        const r = results.find((x) => x.path === d.path);
-        return r ? { ...d, info: r.info, error: r.error } : d;
-      }),
-      selected: s.selected ?? fresh[0] ?? null,
+      drafts: [...s.drafts, ...fresh.map((path) => ({ path, info: null, error: null }))],
+      adding: { done: s.adding?.done ?? 0, total: (s.adding?.total ?? 0) + fresh.length },
     }));
+    // Each file shows up as soon as it's read, a few at a time, so a big drop
+    // fills in steadily with a progress bar instead of all at once at the end.
+    const settle = (path: string, info: Draft["info"], error: string | null) =>
+      set((s) => {
+        const done = (s.adding?.done ?? 0) + 1;
+        const total = s.adding?.total ?? done;
+        return {
+          drafts: s.drafts.map((d) => (d.path === path ? { ...d, info, error } : d)),
+          selected: s.selected ?? (path === fresh[0] ? path : null),
+          adding: done >= total ? null : { done, total },
+        };
+      });
+    await runPool(fresh, 4, async (path) => {
+      try {
+        const [r] = await backend.probeMedia([path]);
+        settle(path, r?.info ?? null, r ? r.error : "could not read this file");
+      } catch (e) {
+        settle(path, null, isCmdError(e) ? e.message : String(e));
+      }
+    });
   },
 
   removeDraft(path) {

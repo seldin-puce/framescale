@@ -1,0 +1,6 @@
+# Programs the app starts must not open console windows on Windows; build them
+# with `fs_proc::command`, which sets CREATE_NO_WINDOW. Tests and xtask opt out.
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "use fs_proc::command, which hides the console window on Windows" },
+  { path = "tokio::process::Command::new", reason = "build a std Command with fs_proc::command, then tokio::process::Command::from" },
+]

@@ -1,5 +1,6 @@
 //! A whole job through `run_job` with the real worker and FFmpeg.
 //! Needs FS_FFMPEG, FS_FFPROBE and FS_WORKER (path to a built fs-worker).
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::path::PathBuf;
 use std::process::Command;

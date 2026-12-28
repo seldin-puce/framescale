@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use fs_types::media::ColorProfile;
 use fs_types::pipeline::{EncoderPreference, VideoCodec};
@@ -171,7 +171,7 @@ pub fn probe_usable(
                         "nv12"
                     };
                     let a = argv::encoder_probe(enc, pix, vaapi_device);
-                    let ok = Command::new(ffmpeg)
+                    let ok = fs_proc::command(ffmpeg)
                         .args(a.as_slice())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())

@@ -2,6 +2,7 @@
 //!
 //! Requires `FS_FFMPEG` / `FS_FFPROBE`; skips otherwise. Uses a lossless
 //! (FFV1) segment encoder so pixels can be compared exactly.
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

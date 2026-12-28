@@ -1,6 +1,7 @@
 //! Trim, crop, stabilization, target sizes and frame-rate targets through
 //! `run_job` with the real worker, models and FFmpeg.
 //! Needs FS_FFMPEG, FS_FFPROBE and FS_WORKER (path to a built fs-worker).
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

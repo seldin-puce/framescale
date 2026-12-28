@@ -7,7 +7,6 @@
 //!    not in the stream headers.
 
 use std::path::Path;
-use std::process::Command;
 
 use fs_types::media::{
     AudioStream, ContentLightLevel, FieldOrder, MasteringDisplay, MediaInfo, Rational,
@@ -55,7 +54,7 @@ pub fn frame_side_data_argv(input: &Path, stream_index: u32) -> Argv {
 /// Run both probes (the second only when needed).
 pub fn probe(ffprobe: &Path, input: &Path) -> Result<MediaInfo, ProbeError> {
     let run = |a: Argv| -> Result<String, ProbeError> {
-        let out = Command::new(ffprobe).args(a.as_slice()).output()?;
+        let out = fs_proc::command(ffprobe).args(a.as_slice()).output()?;
         if !out.status.success() {
             return Err(ProbeError::Failed(
                 String::from_utf8_lossy(&out.stderr).trim().to_owned(),

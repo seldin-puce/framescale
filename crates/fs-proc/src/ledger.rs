@@ -136,14 +136,13 @@ impl Ledger {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     #[test]
     fn reaps_only_matching_processes() {
         let dir = std::env::temp_dir().join(format!("fs-proc-ledger-{}", std::process::id()));
         let ledger = Ledger::new(dir.join("workers.jsonl"));
 
-        let mut cmd = Command::new("sleep");
+        let mut cmd = crate::command("sleep");
         cmd.arg("30");
         crate::prepare(&mut cmd);
         let mut orphan = cmd.spawn().expect("spawn");

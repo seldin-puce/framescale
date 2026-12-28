@@ -3,6 +3,7 @@
 //! Every external artifact comes from `third_party/manifest.toml` and is
 //! verified by SHA-256. Downloads use the system `curl` (present on all CI
 //! runners and on Windows 10+), so this tool needs no TLS stack or C toolchain.
+#![allow(clippy::disallowed_methods)] // dev tooling: no console windows to hide
 
 mod archive;
 mod fetch;

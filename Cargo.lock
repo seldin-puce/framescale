@@ -1458,6 +1458,7 @@ dependencies = [
 name = "fs-media"
 version = "0.2.0"
 dependencies = [
+ "fs-proc",
  "fs-types",
  "serde",
  "serde_json",

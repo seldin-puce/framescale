@@ -55,7 +55,7 @@ export function DraftRow({ path, info, error }: { path: string; info: MediaInfo 
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px]" title={path}>{basename(path)}</div>
         <div className="truncate font-mono text-[10px] text-fg-subtle">
-          {error ? <span className="text-err">{error}</span> : info ? `${info.video.width}×${info.video.height} · ${(info.video.avgFrameRate.num / info.video.avgFrameRate.den).toFixed(2)} fps · ${duration(info.durationS)}` : "Probing…"}
+          {error ? <span className="text-err">{error}</span> : info ? `${info.video.width}×${info.video.height} · ${(info.video.avgFrameRate.num / info.video.avgFrameRate.den).toFixed(2)} fps · ${duration(info.durationS)}` : "Reading video…"}
         </div>
       </div>
       <IconButton icon={Trash2} label="Remove" size="sm" className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={(e) => { e.stopPropagation(); remove(path); }} />

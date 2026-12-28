@@ -368,6 +368,13 @@ pub async fn render_preview(
 /// Cached JPEG thumbnail; returns its `fs://` path (e.g. `thumbs/<key>.jpg`).
 #[tauri::command]
 pub async fn thumbnail(state: S<'_>, path: String) -> R<String> {
+    // Adding 200 clips asks for 200 thumbnails at once: make a few at a time
+    // rather than start 200 FFmpeg processes together.
+    static MAKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _permit = MAKING
+        .acquire()
+        .await
+        .map_err(|e| err("internal", e.to_string()))?;
     fs_core::preview::thumbnail(
         &state.paths.ffmpeg,
         &state.paths.ffprobe,
@@ -680,7 +687,7 @@ pub struct Capabilities {
 fn stabilize_available(state: &AppState) -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        let mut cmd = std::process::Command::new(&state.paths.ffmpeg);
+        let mut cmd = fs_proc::command(&state.paths.ffmpeg);
         cmd.args(["-hide_banner", "-filters"])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -726,7 +733,7 @@ pub async fn detect_crop(state: S<'_>, path: String) -> R<Option<fs_types::Crop>
                 0.0
             };
             let argv = fs_media::argv::crop_detect(&input, v.index, at, 24);
-            let mut cmd = std::process::Command::new(&ffmpeg);
+            let mut cmd = fs_proc::command(&ffmpeg);
             cmd.args(argv.as_slice())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null());

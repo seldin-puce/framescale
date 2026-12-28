@@ -2,6 +2,7 @@
 //!
 //! Set `FS_FFMPEG` and `FS_FFPROBE` (e.g. to the sidecars installed by
 //! `cargo xtask setup`). Without them, these tests skip.
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

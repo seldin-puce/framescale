@@ -1,7 +1,7 @@
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { StopConfirm } from "./StopConfirm";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { FolderOpen, Sparkles, Upload } from "lucide-react";
+import { FolderOpen, LoaderCircle, Sparkles, Upload } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { backend } from "@/ipc";
 import { cn } from "@/lib/cn";
@@ -25,6 +25,29 @@ function DropZone({ hover }: { hover: boolean }) {
         <FolderOpen className="size-3" /> or browse
       </span>
     </button>
+  );
+}
+
+/** Shown while added files are being read, so a big drop shows its progress. */
+function AddingProgress() {
+  const adding = useApp((s) => s.adding);
+  if (!adding) return null;
+  const ratio = adding.total > 0 ? adding.done / adding.total : 0;
+  return (
+    <div className="mt-2" role="status" aria-live="polite">
+      <div className="flex items-center justify-between text-[11px] text-fg-muted">
+        <span className="flex items-center gap-1.5">
+          <LoaderCircle className="size-3 animate-spin text-accent" />
+          {adding.total === 1 ? "Adding video…" : "Adding videos…"}
+        </span>
+        <span className="tabular font-mono text-[10px] text-fg-subtle">
+          {adding.done} / {adding.total}
+        </span>
+      </div>
+      <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/8">
+        <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${ratio * 100}%` }} />
+      </div>
+    </div>
   );
 }
 
@@ -74,6 +97,7 @@ export function QueueSidebar() {
       </div>
       <div className="px-3">
         <DropZone hover={hover} />
+        <AddingProgress />
       </div>
 
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">

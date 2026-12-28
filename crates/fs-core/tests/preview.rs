@@ -1,5 +1,6 @@
 //! Preview + thumbnail through the real worker, FFmpeg and models.
 //! Needs FS_FFMPEG, FS_FFPROBE, FS_WORKER (skips otherwise).
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

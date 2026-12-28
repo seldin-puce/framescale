@@ -1,6 +1,7 @@
 //! Runs the real bundled models through ncnn: CPU path always, Vulkan when a
 //! device exists (lavapipe in CI containers). Needs `cargo xtask models`.
 #![cfg(feature = "ncnn")]
+#![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::path::PathBuf;
 

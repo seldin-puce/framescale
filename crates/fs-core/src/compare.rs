@@ -273,7 +273,7 @@ fn jpeg_len(buf: &[u8]) -> Result<Option<usize>, String> {
 }
 
 fn command(ffmpeg: &Path, argv: &Argv) -> tokio::process::Command {
-    let mut cmd = std::process::Command::new(ffmpeg);
+    let mut cmd = fs_proc::command(ffmpeg);
     cmd.args(argv.as_slice())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
