@@ -16,11 +16,18 @@ mod state;
 mod telemetry;
 mod updates;
 
-use tauri::{Manager, WebviewWindowBuilder};
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, WebviewWindowBuilder};
 
 /// Label of the single main window; must match `app.windows[0].label`
 /// in tauri.conf.json and `windows` in capabilities/main.json.
 const MAIN_WINDOW: &str = "main";
+
+/// The UI shows the window at its first paint, normally well under a second.
+/// If it hasn't by then (a script error, a webview that never paints), the
+/// host shows it, so the app never runs with no window at all.
+const REVEAL_FALLBACK: Duration = Duration::from_secs(5);
 
 pub fn run() {
     init_tracing();
@@ -30,10 +37,7 @@ pub fn run() {
         // the running instance instead of starting a second supervisor/reaper.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Phase 3: forward media paths from `_argv` into the queue.
-            if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
@@ -71,6 +75,7 @@ pub fn run() {
             tauri::async_runtime::spawn(queue::run(app.handle().clone(), state.clone()));
             tauri::async_runtime::spawn(telemetry::run(state));
             create_main_window(app)?;
+            reveal_fallback(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -110,11 +115,46 @@ pub fn run() {
             commands::check_for_update,
             commands::install_update,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             tracing::error!(error = %e, "fatal: tauri runtime failed");
             std::process::exit(1);
+        })
+        .run(|_app, _event| {
+            // macOS: clicking the Dock icon with no window on screen brings
+            // the window back, as Mac users expect.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+            {
+                show_main_window(_app);
+            }
         });
+}
+
+/// Show, unminimize and focus the main window.
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// See [`REVEAL_FALLBACK`].
+fn reveal_fallback(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REVEAL_FALLBACK).await;
+        let hidden = app
+            .get_webview_window(MAIN_WINDOW)
+            .is_some_and(|w| !w.is_visible().unwrap_or(true));
+        if hidden {
+            tracing::warn!("the UI didn't show the window in time; showing it");
+            show_main_window(&app);
+        }
+    });
 }
 
 /// The window is declared in tauri.conf.json with `create: false` and built
@@ -163,8 +203,9 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     // Linux/WebKitGTK: opaque window. Compositor blur is inconsistent there
     // and CSS backdrop-filter is expensive, so the UI uses solid surfaces.
 
-    // Starts hidden (`visible: false`); the UI calls `show()` after first paint,
-    // so the user never sees a white flash.
+    // Starts hidden (`visible: false`); the UI calls `show()` at its first
+    // paint, so the user never sees a white flash ([`reveal_fallback`] backs
+    // it up).
     builder.build()?;
     Ok(())
 }

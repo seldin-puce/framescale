@@ -15,21 +15,42 @@ if (import.meta.env.DEV) {
 let seeded = false;
 
 export function App() {
+  // The window is created hidden; reveal it at the first paint (no white
+  // flash). Not after startup: if a startup step fails or hangs, the app must
+  // not run with no window at all. A hidden window may never get an animation
+  // frame (WebKit can skip rendering for windows that aren't on screen), so a
+  // timer backs it up, and the host shows the window itself if neither runs.
+  useEffect(() => {
+    let shown = false;
+    const reveal = () => {
+      if (shown) return;
+      shown = true;
+      void backend.showWindow().catch(() => {});
+    };
+    const frame = requestAnimationFrame(reveal);
+    const timer = setTimeout(reveal, 300);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, []);
+
   useEffect(() => {
     const offs: (() => void)[] = [];
     let cancelled = false;
     void (async () => {
-      // A failed start must still subscribe and reveal the window, and say why.
+      // A failed start must still subscribe, and say why.
       await useApp
         .getState()
         .init()
         .catch((e: unknown) => useApp.getState().fail(e));
-      const jobs = await backend.subscribeJobs((e) => useApp.getState().handleEvent(e));
-      const tele = await backend.subscribeTelemetry(pushTelemetry);
-      if (cancelled) {
-        jobs();
-        tele();
-      } else offs.push(jobs, tele);
+      try {
+        const keep = (off: () => void) => (cancelled ? off() : offs.push(off));
+        keep(await backend.subscribeJobs((e) => useApp.getState().handleEvent(e)));
+        keep(await backend.subscribeTelemetry(pushTelemetry));
+      } catch (e) {
+        useApp.getState().fail(e);
+      }
       // Demo-only: `?seed` pre-populates the queue for design review and screenshots.
       if (backend.kind === "demo" && !seeded && new URLSearchParams(location.search).has("seed")) {
         seeded = true;
@@ -40,8 +61,6 @@ export function App() {
         }
         await useApp.getState().addFiles(rest);
       }
-      // The window is created hidden; reveal after the first paint (no white flash).
-      requestAnimationFrame(() => void backend.showWindow());
     })();
     return () => {
       cancelled = true;
