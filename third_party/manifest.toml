@@ -36,23 +36,23 @@ required_decoders_common = ["libdav1d", "hevc", "h264", "prores", "vp9"]
 # few weeks. When a download 404s, re-pin both targets and [ffmpeg.gpl_source]
 # to a current autobuild, checking its checksums.sha256.
 [ffmpeg.targets."x86_64-unknown-linux-gnu"]
-url    = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-15-12-47/ffmpeg-n8.1.4-24-ge1b5b997de-linux64-gpl-8.1.tar.xz"
-sha256 = "741f52d90de563cca958c24441489720710e0fb7fbcab6e385efec7e3bdaf883"
+url    = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-n8.1.4-49-gaa9f7a5289-linux64-gpl-8.1.tar.xz"
+sha256 = "43b82e0090b8a9332e071c5b5bc9cf394d3fd85035276536d1f6178c796903c9"
 mirror = ""
 
 [ffmpeg.targets."x86_64-pc-windows-msvc"]
-url    = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-15-12-47/ffmpeg-n8.1.4-24-ge1b5b997de-win64-gpl-8.1.zip"
-sha256 = "d02fa58f282ba9d81078fb00cb4074274ed6c91a6aac883cbedfab8d641222a9"
+url    = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-gpl-8.1.zip"
+sha256 = "19688f227431d611b6239dc84ad6c5081c650aaed4cecaaa9c32cb9d15decfa4"
 mirror = ""
 
 # GPL corresponding source of the Windows/Linux builds above: FFmpeg at the
-# exact commit FFmpeg-Builds built (n8.1.4-24-ge1b5b997de) and its build scripts
+# exact commit FFmpeg-Builds built (n8.1.4-49-gaa9f7a5289) and its build scripts
 # at that autobuild tag (they pin every dependency, x264/x265 included). The
 # release workflow attaches these, plus the macOS sources below, to every
 # binary release.
 [ffmpeg.gpl_source]
-ffmpeg = "https://github.com/FFmpeg/FFmpeg/archive/e1b5b997dee0661170964a965341a55672c39dcf.tar.gz"
-builds = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/archive/0b392d468c422feddf541738819e53fcc5a857c4.tar.gz"
+ffmpeg = "https://github.com/FFmpeg/FFmpeg/archive/aa9f7a5289e6f597d472ac07999080a699975ce7.tar.gz"
+builds = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/archive/a205323295fe2ab7b3b7c459c73cd5b025fdce48.tar.gz"
 
 # macOS: no trustworthy prebuilt exists, so we build from source with
 # third_party/ffmpeg/build-macos.sh (pinned versions below). xtask picks up
