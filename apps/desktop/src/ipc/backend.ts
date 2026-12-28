@@ -55,6 +55,8 @@ export interface UpdatePrefs {
   auto: boolean | null;
   lastCheck: number | null;
   current: string;
+  /** Who updates this copy when the app doesn't (e.g. "Flatpak"); its own updater is off. */
+  managed: string | null;
 }
 
 /** Mirrors `updates::UpdateInfo`: a newer release. */

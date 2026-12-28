@@ -33,12 +33,8 @@ pub fn run() {
     init_tracing();
 
     tauri::Builder::default()
-        // Must be registered first. A second launch (e.g. "Open with…") focuses
-        // the running instance instead of starting a second supervisor/reaper.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // Phase 3: forward media paths from `_argv` into the queue.
-            show_main_window(app);
-        }))
+        // Must be registered first.
+        .plugin(single_instance())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         // Opens donation / source links in the system browser (scoped in capabilities).
@@ -144,6 +140,21 @@ pub fn run() {
 }
 
 /// Show, unminimize and focus the main window.
+/// A second launch (e.g. "Open with…") focuses the running instance instead
+/// of starting a second supervisor/reaper. It finds the first through a D-Bus
+/// name on Linux; a Flatpak sandbox only lets the app own names under its
+/// Flatpak ID, so use that there.
+fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let builder = tauri_plugin_single_instance::Builder::new().callback(|app, _argv, _cwd| {
+        // Phase 3: forward media paths from `_argv` into the queue.
+        show_main_window(app);
+    });
+    match updates::flatpak_id() {
+        Some(id) => builder.dbus_id(id).build(),
+        None => builder.build(),
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.show();

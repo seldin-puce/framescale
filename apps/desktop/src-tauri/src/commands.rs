@@ -812,6 +812,7 @@ pub fn update_prefs(app: tauri::AppHandle, state: S<'_>) -> R<crate::updates::Up
         auto: s.update_checks,
         last_check: s.last_update_check,
         current: app.package_info().version.to_string(),
+        managed: crate::updates::managed_by().map(str::to_owned),
     })
 }
 
@@ -835,6 +836,16 @@ pub async fn check_for_update(
     state: S<'_>,
     manual: bool,
 ) -> R<Option<crate::updates::UpdateInfo>> {
+    if let Some(by) = crate::updates::managed_by() {
+        return if manual {
+            Err(err(
+                "update",
+                format!("Updates for this copy come from {by}."),
+            ))
+        } else {
+            Ok(None)
+        };
+    }
     let now = crate::updates::now();
     {
         let mut s = state
@@ -857,6 +868,12 @@ pub async fn install_update(
     app: tauri::AppHandle,
     on_progress: Channel<fs_types::DownloadProgress>,
 ) -> R<()> {
+    if let Some(by) = crate::updates::managed_by() {
+        return Err(err(
+            "update",
+            format!("Updates for this copy come from {by}."),
+        ));
+    }
     crate::updates::install(&app, on_progress)
         .await
         .map_err(|e| err("update", e))

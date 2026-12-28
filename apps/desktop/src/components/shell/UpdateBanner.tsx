@@ -10,7 +10,8 @@ export function UpdateBanner() {
   const setAuto = useApp((s) => s.setAutoUpdate);
   const install = useApp((s) => s.installUpdate);
   const dismiss = useApp((s) => s.dismissUpdate);
-  if (backend.kind !== "tauri") return null;
+  // A Flatpak is updated by the software center, never by the app.
+  if (backend.kind !== "tauri" || u.managed) return null;
 
   const bar = "flex items-center gap-2 border-b border-border bg-accent/8 px-3 py-1.5 text-xs";
   const btn = "rounded-sm px-2 py-0.5 text-[11px] font-medium";

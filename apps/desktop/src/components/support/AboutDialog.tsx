@@ -14,6 +14,18 @@ function Updates() {
   const setAuto = useApp((s) => s.setAutoUpdate);
   const install = useApp((s) => s.installUpdate);
   if (backend.kind !== "tauri") return null;
+  if (u.managed) {
+    return (
+      <div className="mt-4 flex flex-col gap-1 rounded-md bg-black/20 p-3 ring-1 ring-border">
+        <span className="flex items-center gap-1.5 text-xs text-fg">
+          <CircleArrowUp className="size-3.5 text-accent" /> Updates
+        </span>
+        <p className="text-[11px] text-fg-muted">
+          This copy is installed as a {u.managed}, so your software center updates it (or run <code className="text-fg">flatpak update</code>).
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="mt-4 flex flex-col gap-2 rounded-md bg-black/20 p-3 ring-1 ring-border">
       <div className="flex items-center justify-between gap-2">

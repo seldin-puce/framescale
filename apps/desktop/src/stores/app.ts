@@ -247,6 +247,8 @@ export interface UpdateState {
   error: string | null;
   /** The banner for this version was closed. */
   dismissed: boolean;
+  /** Something else updates this copy (e.g. "Flatpak"): no prompt, no checks. */
+  managed: string | null;
 }
 
 /** A preview render in flight: first a single frame, then the full 2 s. */
@@ -486,7 +488,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   importing: null,
   capabilities: null,
   presets: loadPresets(),
-  update: { auto: null, current: null, available: null, checking: false, upToDate: false, installing: null, error: null, dismissed: false },
+  update: { auto: null, current: null, available: null, checking: false, upToDate: false, installing: null, error: null, dismissed: false, managed: null },
 
   selectedSource() {
     const { selected, drafts, jobs } = get();
@@ -595,8 +597,8 @@ export const useApp = create<AppStore>()((set, get) => ({
     void backend
       .updatePrefs()
       .then((p) => {
-        set((s) => ({ update: { ...s.update, auto: p.auto, current: p.current } }));
-        if (p.auto) void get().checkForUpdate(false);
+        set((s) => ({ update: { ...s.update, auto: p.auto, current: p.current, managed: p.managed } }));
+        if (p.auto && !p.managed) void get().checkForUpdate(false);
       })
       .catch(() => {});
   },
