@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Upscale Video to 4K Free with AI (2026 Guide) | FrameScale</title>
+<title>Upscale Video to 4K Free with AI (2027 Guide) | FrameScale</title>
 <meta name="description" content="Step-by-step: upscale 1080p, 720p or SD video to 4K with free, open-source AI on your own GPU. Model choice, settings, speed and export tips.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <link rel="canonical" href="https://framescale.org/upscale-video-to-4k/">
@@ -36,7 +36,7 @@
   "headline": "How to upscale video to 4K for free with AI",
   "description": "Step-by-step: upscale 1080p, 720p or SD video to 4K with free, open-source AI on your own GPU. Model choice, settings, speed and export tips.",
   "datePublished": "2026-11-03",
-  "dateModified": "2026-11-03",
+  "dateModified": "2026-12-29",
   "image": "https://framescale.org/og.png",
   "mainEntityOfPage": "https://framescale.org/upscale-video-to-4k/",
   "author": {
@@ -198,7 +198,7 @@
 <article class="guide">
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">FrameScale AI</a> › <a href="/#guides">Guides</a> › Upscale video to 4K</nav>
 <h1>How to upscale video to 4K for free with AI</h1>
-<p class="meta">Updated November 2026 · 7 min read</p>
+<p class="meta">Updated December 2026 · 7 min read</p>
 <p class="lead">Normal scaling only makes pixels bigger. AI upscaling rebuilds detail the source never stored, so edges, text and textures look sharp at 4K. Here is how to do it for free with FrameScale AI, without uploading your video anywhere.</p>
 <h2>What AI upscaling actually does</h2>
 <p>When a player or editor enlarges 1080p to 4K, it interpolates between existing pixels (bicubic or Lanczos). The result is bigger but soft. An AI super-resolution model such as <strong>Real-ESRGAN</strong> was trained on millions of image pairs, so it predicts plausible high-resolution detail: crisp edges, readable text, clean textures and less blocky compression.</p>
@@ -242,6 +242,7 @@
 <li><strong>Clean before you enlarge.</strong> Noise and compression blocks get upscaled too. Turn on <strong>Denoise</strong> (NAFNet for camera footage) before Upscale for grainy or heavily compressed sources.</li>
 <li><strong>Faces look soft?</strong> Add <strong>Face Fix</strong>. It finds faces and restores them with CodeFormer; the Fidelity slider keeps them closer to the original.</li>
 <li><strong>Speed.</strong> On a modern GPU, Real-ESRGAN General v3 turns 540p into 4K at around 13 frames per second; the heavier x4+ model is slower but more detailed. Eco mode caps GPU load for long, quiet renders.</li>
+<li><strong>Dolby Vision source?</strong> Since version 0.2.4 it's kept: profiles 8.1, 8.2 and 8.4 stay as they are, and profile 7 from UHD Blu-ray rips becomes 8.1. Choose <strong>HEVC 10-bit</strong> in MP4 or MKV and keep the frame rate as it is; the output settings say whether Dolby Vision will be kept. Profile 5 isn't supported.</li>
 <li><strong>Keep the original.</strong> FrameScale never overwrites your source or an existing file.</li>
 </ul>
 <div class="tip"><p><strong>Old tapes?</strong> Interlaced VHS and DV need deinterlacing first. See <a href="/restore-vhs-tapes/">how to restore VHS tapes with AI</a>.</p></div>
