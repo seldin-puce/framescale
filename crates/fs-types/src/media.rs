@@ -228,6 +228,20 @@ pub enum FieldOrder {
     Unknown,
 }
 
+/// The Dolby Vision configuration record of a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DoviInfo {
+    pub profile: u8,
+    pub level: u8,
+    pub rpu_present: bool,
+    pub el_present: bool,
+    pub bl_present: bool,
+    /// What the base layer is compatible with: 1 HDR10, 2 SDR, 4 HLG.
+    pub bl_compat_id: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -249,6 +263,8 @@ pub struct VideoStream {
     pub rotation: i32,
     pub field_order: FieldOrder,
     pub dolby_vision: bool,
+    #[serde(default)]
+    pub dovi: Option<DoviInfo>,
     pub hdr10_plus: bool,
 }
 

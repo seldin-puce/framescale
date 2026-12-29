@@ -187,18 +187,33 @@ fn stabilize_transform(s: &StabilizePlan) -> String {
 /// decode, and the trim/resume seek.
 fn plan_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
     a.args(hwaccel_args(&plan.hw));
-    let seek = seek_seconds(plan, start_frame);
-    if seek > 0.0 {
-        a.args(["-ss", &format!("{seek:.6}")]);
-    }
-    a.arg("-i").arg(&plan.input);
-    a.args(["-map", &format!("0:{}", plan.stream_index)]);
+    seek_input(a, plan, start_frame);
     if let Some(limit) = plan.frame_limit {
         a.args([
             "-frames:v",
             &limit.saturating_sub(start_frame).max(1).to_string(),
         ]);
     }
+}
+
+/// The plan's source from conformed frame `start_frame` on.
+fn seek_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
+    let seek = seek_seconds(plan, start_frame);
+    if seek > 0.0 {
+        a.args(["-ss", &format!("{seek:.6}")]);
+    }
+    a.arg("-i").arg(&plan.input);
+    a.args(["-map", &format!("0:{}", plan.stream_index)]);
+}
+
+/// Logs (with `showinfo`) the first frame [`decode`] gets. With the same seek
+/// FFmpeg picks the same frame, and near frame boundaries only it can tell
+/// which one that is.
+pub fn first_frame_probe(plan: &DecodePlan) -> Argv {
+    let mut a = base("info");
+    seek_input(&mut a, plan, 0);
+    a.args(["-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"]);
+    a
 }
 
 /// Decoder: source → conformed raw RGB frames on stdout, starting at conformed
@@ -469,6 +484,16 @@ pub fn concat(list_file: &Path, out: &Path) -> Argv {
     a
 }
 
+/// The source's video stream, copied to Matroska on stdout: what the Dolby
+/// Vision RPUs are read from.
+pub fn dovi_extract(input: &Path, stream_index: u32) -> Argv {
+    let mut a = base("error");
+    a.arg("-i").arg(input);
+    a.args(["-map", &format!("0:{stream_index}"), "-c:v", "copy"]);
+    a.args(["-an", "-sn", "-dn", "-f", "matroska", "pipe:1"]);
+    a
+}
+
 /// Contents of a concat-demuxer list. Names are relative to the list's
 /// directory; single quotes are escaped per the concat demuxer's rules.
 pub fn concat_list<'a>(files: impl IntoIterator<Item = &'a str>) -> String {
@@ -549,6 +574,10 @@ mod tests {
         assert_eq!(a.value_of("-frames:v").as_deref(), Some("240"));
         let a = decode(&p, 96);
         assert_eq!(a.value_of("-frames:v").as_deref(), Some("144"));
+        let a = first_frame_probe(&p);
+        assert_eq!(a.value_of("-ss").as_deref(), Some("10.500000"));
+        assert_eq!(a.value_of("-frames:v").as_deref(), Some("1"));
+        assert_eq!(a.value_of("-vf").as_deref(), Some("showinfo"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 fs-types   = { workspace = true }
+fs-dovi    = { workspace = true }
 fs-media   = { workspace = true }
 fs-journal = { workspace = true }
 fs-proc    = { workspace = true }

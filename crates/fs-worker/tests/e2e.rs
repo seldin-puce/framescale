@@ -370,6 +370,7 @@ fn full_run_cut_holds_and_bit_exact_resume() {
         Container::Mkv,
         VideoCodec::Av1,
         mux::Span::default(),
+        false,
         &out,
     );
     let o = Command::new(&t.ffmpeg)

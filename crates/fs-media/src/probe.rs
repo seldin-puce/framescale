@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use fs_types::media::{
-    AudioStream, ContentLightLevel, FieldOrder, MasteringDisplay, MediaInfo, Rational,
+    AudioStream, ContentLightLevel, DoviInfo, FieldOrder, MasteringDisplay, MediaInfo, Rational,
     SubtitleStream, VideoStream,
 };
 use serde_json::Value;
@@ -191,8 +191,10 @@ fn parse_video(v: &Value) -> VideoStream {
         .or_else(|| v.get("tags").and_then(|t| num::<f64>(t, "rotate")))
         .map_or(0, |r| (r.round() as i32).rem_euclid(360));
 
-    let dolby_vision = side_data(v)
-        .any(|d| s(d, "side_data_type").is_some_and(|t| t.starts_with("DOVI configuration")));
+    let dovi_record = side_data(v)
+        .find(|d| s(d, "side_data_type").is_some_and(|t| t.starts_with("DOVI configuration")));
+    let dolby_vision = dovi_record.is_some();
+    let dovi = dovi_record.and_then(parse_dovi);
 
     let field_order = match s(v, "field_order") {
         Some("progressive") => FieldOrder::Progressive,
@@ -223,8 +225,72 @@ fn parse_video(v: &Value) -> VideoStream {
         rotation,
         field_order,
         dolby_vision,
+        dovi,
         hdr10_plus: false,
     }
+}
+
+fn parse_dovi(d: &Value) -> Option<DoviInfo> {
+    let flag = |k: &str| num::<u8>(d, k) == Some(1);
+    Some(DoviInfo {
+        profile: num(d, "dv_profile")?,
+        level: num(d, "dv_level").unwrap_or(0),
+        rpu_present: flag("rpu_present_flag"),
+        el_present: flag("el_present_flag"),
+        bl_present: flag("bl_present_flag"),
+        bl_compat_id: num(d, "dv_bl_signal_compatibility_id").unwrap_or(0),
+    })
+}
+
+/// The first frame's time in `showinfo`'s log (see `argv::first_frame_probe`).
+pub fn showinfo_pts_time(stderr: &str) -> Option<f64> {
+    stderr.lines().find_map(|l| {
+        let (_, rest) = l.split_once("Parsed_showinfo")?.1.split_once("pts_time:")?;
+        rest.split_whitespace().next()?.parse().ok()
+    })
+}
+
+/// The first packets and the frames decoded from them, to see whether the
+/// decoder skips pictures at the start of the stream.
+pub fn leading_frames_argv(input: &Path, stream_index: u32) -> Argv {
+    let mut a = Argv::new();
+    a.args(["-v", "error", "-print_format", "json"]);
+    a.args([
+        "-select_streams",
+        &stream_index.to_string(),
+        "-read_intervals",
+        "%+#32",
+    ]);
+    a.args([
+        "-show_packets",
+        "-show_frames",
+        "-show_entries",
+        "packet=pts_time:frame=best_effort_timestamp_time",
+    ]);
+    a.arg(input);
+    a
+}
+
+/// Whether some of the first packets show before the first decoded frame (an
+/// edit list, or leading pictures of an open GOP): source frame `j` is then
+/// not decoded frame `j`. `None` if the output can't tell.
+pub fn skips_leading_frames(json: &str) -> Option<bool> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    // ffprobe lists both kinds in one array when both are asked for.
+    let entries = root.get("packets_and_frames")?.as_array()?;
+    let kind = |e: &Value, k: &str| s(e, "type") == Some(k);
+    let mut packets = entries.iter().filter(|e| kind(e, "packet")).peekable();
+    packets.peek()?;
+    let Some(frame) = entries.iter().find(|e| kind(e, "frame")) else {
+        // Not one of the first packets gave a picture.
+        return Some(true);
+    };
+    let first_frame: f64 = num(frame, "best_effort_timestamp_time")?;
+    Some(
+        packets
+            .filter_map(|e| num::<f64>(e, "pts_time"))
+            .any(|pts| pts < first_frame - 0.0005),
+    )
 }
 
 /// `"34000/50000"` → value scaled by `unit` (e.g. 50 000 for chromaticity).
@@ -347,6 +413,65 @@ mod tests {
             Some(1000)
         );
         assert!(info.video.hdr10_plus);
+    }
+
+    #[test]
+    fn parses_the_dovi_record() {
+        let json = r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"hevc",
+          "width":3840,"height":2160,"pix_fmt":"yuv420p10le","side_data_list":[
+          {"side_data_type":"DOVI configuration record","dv_version_major":1,"dv_profile":7,
+           "dv_level":6,"rpu_present_flag":1,"el_present_flag":1,"bl_present_flag":1,
+           "dv_bl_signal_compatibility_id":6}]}],"format":{}}"#;
+        let v = parse_streams(json, "/x.mkv").expect("parse").video;
+        assert!(v.dolby_vision);
+        assert_eq!(
+            v.dovi,
+            Some(DoviInfo {
+                profile: 7,
+                level: 6,
+                rpu_present: true,
+                el_present: true,
+                bl_present: true,
+                bl_compat_id: 6,
+            })
+        );
+        // Stored data from before the field loads.
+        let mut old = serde_json::to_value(&v).expect("json");
+        old.as_object_mut().expect("object").remove("dovi");
+        let back: VideoStream = serde_json::from_value(old).expect("load");
+        assert_eq!(back.dovi, None);
+    }
+
+    #[test]
+    fn reads_showinfo_pts_time() {
+        let log = "[Parsed_showinfo_0 @ 0x55d0] config in time_base: 1/1000, frame_rate: 24000/1001\n\
+            [Parsed_showinfo_0 @ 0x55d0] n:   0 pts:   2044 pts_time:2.044   duration:     42 \
+            duration_time:0.042   fmt:yuv420p10le cl:left sar:1/1 s:256x144 i:P iskey:0 type:B\n";
+        assert_eq!(showinfo_pts_time(log), Some(2.044));
+        assert_eq!(
+            showinfo_pts_time("[Parsed_showinfo_0 @ 0x1] n: 0 pts: NOPTS pts_time:NOPTS"),
+            None
+        );
+        assert_eq!(
+            showinfo_pts_time("frame=    1 fps=0.0 time=00:00:00.04"),
+            None
+        );
+    }
+
+    #[test]
+    fn sees_skipped_leading_frames() {
+        let out = |first: &str| {
+            format!(
+                r#"{{"packets_and_frames":[{{"type":"packet","pts_time":"-0.040000"}},
+                {{"type":"packet","pts_time":"0.000000"}},
+                {{"type":"frame","best_effort_timestamp_time":"{first}"}}]}}"#
+            )
+        };
+        assert_eq!(skips_leading_frames(&out("-0.040000")), Some(false));
+        assert_eq!(skips_leading_frames(&out("0.000000")), Some(true));
+        assert_eq!(skips_leading_frames("{}"), None);
+        let no_frame = r#"{"packets_and_frames":[{"type":"packet","pts_time":"-3.0"}]}"#;
+        assert_eq!(skips_leading_frames(no_frame), Some(true));
     }
 
     #[test]

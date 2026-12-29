@@ -21,6 +21,7 @@ use fs_types::{
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::dovi::DoviStep;
 use crate::janitor::lock_dir;
 use crate::recovery::{Action, RecoveryPolicy, WorkerExit};
 use crate::storage;
@@ -171,6 +172,24 @@ impl Ctx<'_> {
                     });
                 }
                 c = self.cmds.recv() => if matches!(c, Some(JobCommand::Cancel) | None) { return Err(Cancelled) },
+            }
+        }
+    }
+}
+
+impl Ctx<'_> {
+    /// Run the blocking Dolby Vision step; Cancel stops it.
+    async fn add_dolby_vision(&mut self, step: DoviStep) -> Result<Result<(), String>, Cancelled> {
+        let stop = step.stop_handle();
+        let mut task = tokio::task::spawn_blocking(move || step.run());
+        loop {
+            tokio::select! {
+                r = &mut task => return Ok(r.unwrap_or_else(|e| Err(e.to_string()))),
+                c = self.cmds.recv() => if matches!(c, Some(JobCommand::Cancel) | None) {
+                    stop.stop();
+                    let _ = task.await;
+                    return Err(Cancelled);
+                },
             }
         }
     }
@@ -459,6 +478,46 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
     // --- 5. mux + verify ----------------------------------------------------------------
     ctx.state(JobState::Muxing, None);
     let info = probe_async(&ctx.svc.ffprobe, Path::new(&spec.input)).await?;
+
+    // --- 4b. Dolby Vision: the source's metadata onto the rendered frames --------------
+    let mut dolby_vision = false;
+    let mut video = video;
+    if info.video.dolby_vision
+        && let Ok(dv) = plan::dolby_vision(&info, &spec, &plan)
+    {
+        ctx.state(
+            JobState::Muxing,
+            Some("Adding Dolby Vision metadata".into()),
+        );
+        let tagged = job_dir.join("video-dv.mkv");
+        let step = DoviStep::new(
+            ctx.svc,
+            &plan,
+            dv,
+            &info,
+            segs.iter().map(|s| s.out_frames).sum(),
+            video.clone(),
+            tagged.clone(),
+        );
+        match ctx.add_dolby_vision(step).await {
+            Err(Cancelled) => return Ok(JobState::Cancelled),
+            Ok(Ok(())) => {
+                // Not needed any more, and as large as its replacement.
+                let _ = std::fs::remove_file(&video);
+                video = tagged;
+                dolby_vision = true;
+            }
+            Ok(Err(e)) => ctx.warn(
+                WarningCode::DynamicHdrStripped,
+                format!(
+                    "Couldn't keep Dolby Vision: {e}. The output is {}",
+                    plan::base_picture(&info)
+                ),
+            ),
+        }
+        ctx.state(JobState::Muxing, None);
+    }
+
     let part = out_path.with_file_name(format!(
         ".{}.part",
         out_path
@@ -480,6 +539,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
         spec.output.container,
         spec.output.codec,
         span,
+        dolby_vision,
         &part,
     );
     for (code, msg) in m.warnings.clone() {
@@ -505,6 +565,16 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             "output duration {:.2}s doesn't match the expected {expected:.2}s",
             out_info.duration_s
         ));
+    }
+    if dolby_vision && out_info.video.dovi.is_none() {
+        ctx.warn(
+            WarningCode::DynamicHdrStripped,
+            format!(
+                "Couldn't keep Dolby Vision: the output file lacks its configuration record. \
+                 The output is {}",
+                plan::base_picture(&info)
+            ),
+        );
     }
     std::fs::rename(&part, &out_path)
         .map_err(|e| format!("could not move output into place: {e}"))?;

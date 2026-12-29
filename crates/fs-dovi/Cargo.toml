@@ -1,0 +1,15 @@
+[package]
+name = "fs-dovi"
+description = "Keeps Dolby Vision RPUs and the DOVI configuration record across an HEVC re-encode."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dolby_vision = { workspace = true }
+thiserror    = { workspace = true }
+
+[lints]
+workspace = true

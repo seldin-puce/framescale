@@ -5,6 +5,7 @@ import { makeSamplePair } from "@/gl/sample";
 import { usePreviewPlayer } from "@/hooks/usePreviewPlayer";
 import { useVideoCompare } from "@/hooks/useVideoCompare";
 import { backend, isCmdError } from "@/ipc";
+import { dolbyVisionProfile } from "@/lib/dolbyVision";
 import { duration as fmtDuration, timecode } from "@/lib/format";
 import { COMING_SOON, STAGE_ORDER, useApp, type CompareMode, type PreviewRun } from "@/stores/app";
 import { IconButton } from "../ui/IconButton";
@@ -245,7 +246,13 @@ export function Viewport() {
           {info ? (
             <span className="truncate font-mono">
               {info.video.width}×{info.video.height} · {info.video.codec.toUpperCase()} · {info.video.color.bitDepth}-bit
-              {info.video.color.transfer === "pq" ? " · HDR10" : info.video.color.transfer === "hlg" ? " · HLG" : ""}
+              {info.video.dovi
+                ? ` · Dolby Vision ${dolbyVisionProfile(info.video.dovi)}`
+                : info.video.color.transfer === "pq"
+                  ? " · HDR10"
+                  : info.video.color.transfer === "hlg"
+                    ? " · HLG"
+                    : ""}
             </span>
           ) : (
             view === "source" &&

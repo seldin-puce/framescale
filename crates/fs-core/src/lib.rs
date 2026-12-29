@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 
 pub mod compare;
+mod dovi;
 pub mod janitor;
 pub mod preview;
 pub mod recovery;

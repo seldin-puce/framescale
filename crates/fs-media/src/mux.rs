@@ -61,6 +61,7 @@ pub fn plan(
     container: Container,
     codec: VideoCodec,
     span: Span,
+    dolby_vision: bool,
     out: &Path,
 ) -> MuxPlan {
     let mut warnings = Vec::new();
@@ -96,6 +97,10 @@ pub fn plan(
     }
     a.arg("-i").arg(&source.path);
     a.args(["-map", "0:v:0", "-c:v", "copy"]);
+    if dolby_vision && container == Container::Mp4 {
+        // Without it the muxer leaves out the DOVI configuration record.
+        a.args(["-strict", "unofficial"]);
+    }
 
     if span.slow_motion {
         if !source.audio.is_empty() || !source.subtitles.is_empty() {
@@ -197,6 +202,7 @@ mod tests {
             Container::Mp4,
             VideoCodec::Hevc10,
             Span::default(),
+            false,
             Path::new("/o.mp4.part"),
         );
         let s = p.argv.to_string();
@@ -221,6 +227,7 @@ mod tests {
             Container::Mkv,
             VideoCodec::Av1,
             Span::default(),
+            false,
             Path::new("/o.mkv"),
         );
         assert!(p.warnings.is_empty());
@@ -239,6 +246,7 @@ mod tests {
                 trim: Some((2.0, 3.5)),
                 slow_motion: false,
             },
+            false,
             Path::new("/o.mkv"),
         );
         let s = p.argv.to_string();
@@ -248,6 +256,26 @@ mod tests {
             s.contains("-i /v.mkv -ss 2.100000 -t 3.500000 -i /in.mkv"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn dolby_vision_needs_strict_unofficial_in_mp4() {
+        let strict = |container, dolby_vision| {
+            plan(
+                Path::new("/v.mkv"),
+                &source(),
+                container,
+                VideoCodec::Hevc10,
+                Span::default(),
+                dolby_vision,
+                Path::new("/o"),
+            )
+            .argv
+            .value_of("-strict")
+        };
+        assert_eq!(strict(Container::Mp4, true).as_deref(), Some("unofficial"));
+        assert_eq!(strict(Container::Mp4, false), None);
+        assert_eq!(strict(Container::Mkv, true), None);
     }
 
     #[test]
@@ -261,6 +289,7 @@ mod tests {
                 trim: None,
                 slow_motion: true,
             },
+            false,
             Path::new("/o.mp4"),
         );
         let s = p.argv.to_string();

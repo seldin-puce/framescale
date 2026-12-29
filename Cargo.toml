@@ -32,6 +32,7 @@ fs-journal = { path = "crates/fs-journal" }
 fs-engine  = { path = "crates/fs-engine" }
 fs-core    = { path = "crates/fs-core" }
 fs-convert = { path = "crates/fs-convert" }
+fs-dovi    = { path = "crates/fs-dovi" }
 
 # --- tauri --------------------------------------------------------------------
 tauri                        = { version = "2.12.5", features = ["macos-private-api"] }
@@ -73,6 +74,7 @@ sysinfo      = "0.40.1"
 
 # --- media / engine -----------------------------------------------------------
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+dolby_vision = { version = "3.5.0", default-features = false }  # Dolby Vision RPU parse/convert (MIT)
 cxx         = "1.0.205"
 cxx-build   = "1.0.205"
 cmake       = "0.1.58"

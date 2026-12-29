@@ -105,5 +105,5 @@ jobs:
           export FS_FFMPEG="$PWD/apps/desktop/src-tauri/binaries/ffmpeg-${{ matrix.target }}$EXE"
           export FS_FFPROBE="$PWD/apps/desktop/src-tauri/binaries/ffprobe-${{ matrix.target }}$EXE"
           export FS_WORKER="$PWD/target/debug/fs-worker$EXE"
-          cargo test -p fs-media -p fs-worker -p fs-core
+          cargo test -p fs-media -p fs-worker -p fs-core -p fs-dovi
           cargo test -p fs-engine --features ncnn --release --test ncnn_models

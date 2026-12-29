@@ -20,8 +20,9 @@ pub use job::{
     FailureKind, JobEvent, JobId, JobProgress, JobState, JobSummary, PauseMode, WarningCode,
 };
 pub use media::{
-    AnalysisReport, ColorPrimaries, ColorProfile, ColorRange, ContentLightLevel, FieldOrder,
-    MasteringDisplay, MatrixCoefficients, MediaInfo, Rational, TransferCharacteristic, VideoStream,
+    AnalysisReport, ColorPrimaries, ColorProfile, ColorRange, ContentLightLevel, DoviInfo,
+    FieldOrder, MasteringDisplay, MatrixCoefficients, MediaInfo, Rational, TransferCharacteristic,
+    VideoStream,
 };
 pub use models::{DownloadProgress, ModelStatus};
 pub use pipeline::{

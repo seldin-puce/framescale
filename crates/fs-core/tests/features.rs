@@ -1,16 +1,18 @@
-//! Trim, crop, stabilization, target sizes and frame-rate targets through
-//! `run_job` with the real worker, models and FFmpeg.
+//! Trim, crop, stabilization, target sizes, frame-rate targets and Dolby
+//! Vision through `run_job` with the real worker, models and FFmpeg.
 //! Needs FS_FFMPEG, FS_FFPROBE and FS_WORKER (path to a built fs-worker).
 #![allow(clippy::disallowed_methods)] // tests start tools directly
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use fs_core::{Services, run_job};
+use fs_dovi::{Conversion, Geometry, SourceRpus};
 use fs_media::encoders::{EncoderEnv, Os};
 use fs_types::pipeline::*;
-use fs_types::{JobEvent, JobId, JobState, MediaInfo};
+use fs_types::{JobEvent, JobId, JobState, MediaInfo, WarningCode};
 
 fn env(k: &str) -> Option<PathBuf> {
     std::env::var_os(k).map(Into::into)
@@ -50,7 +52,7 @@ fn rig(name: &str) -> Option<Rig> {
         encoders: EncoderEnv {
             os: Os::current(),
             vendor: None,
-            usable: ["libsvtav1".to_owned()].into(),
+            usable: ["libsvtav1".to_owned(), "libx265".to_owned()].into(),
             vaapi_device: None,
         },
         device: None,
@@ -99,6 +101,10 @@ fn shaky_letterboxed(r: &Rig) -> PathBuf {
 }
 
 async fn render(r: &Rig, spec: JobSpec) -> MediaInfo {
+    render_with_warnings(r, spec).await.0
+}
+
+async fn render_with_warnings(r: &Rig, spec: JobSpec) -> (MediaInfo, Vec<(WarningCode, String)>) {
     let out = PathBuf::from(&spec.output.path);
     let id = JobId::new();
     r.journal
@@ -110,16 +116,19 @@ async fn render(r: &Rig, spec: JobSpec) -> MediaInfo {
     let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(run_job(id, r.svc.clone(), ev_tx, cmd_rx));
     let mut states = Vec::new();
+    let mut warnings = Vec::new();
     while let Some(ev) = ev_rx.recv().await {
         match ev {
             JobEvent::StateChanged { state, reason, .. } => states.push((state, reason)),
+            JobEvent::Warning { code, message, .. } => warnings.push((code, message)),
             JobEvent::Error { message, .. } => panic!("job error: {message}"),
             _ => {}
         }
     }
     let final_state = task.await.expect("join");
     assert_eq!(final_state, JobState::Done, "states: {states:?}");
-    fs_media::probe::probe(&r.ffprobe, &out).expect("probe out")
+    let info = fs_media::probe::probe(&r.ffprobe, &out).expect("probe out");
+    (info, warnings)
 }
 
 fn spec(src: &Path, out: &Path, pipeline: PipelineSpec) -> JobSpec {
@@ -262,5 +271,193 @@ async fn frame_rate_targets_and_slow_motion() {
         info.duration_s
     );
     assert!(info.audio.is_empty(), "slow motion drops the sound");
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+/// HEVC Main10 256×144 PQ, Dolby Vision 8.1, 259 frames at 23.976 fps.
+fn dv_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fs-dovi/tests/fixtures/regular.mkv")
+}
+
+/// The RPUs of `file`, read the way the app reads a source's.
+fn rpus(r: &Rig, file: &Path) -> SourceRpus {
+    let a = fs_media::argv::dovi_extract(file, 0);
+    let o = Command::new(&r.ffmpeg)
+        .args(a.as_slice())
+        .output()
+        .expect("extract");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    fs_dovi::read_source_rpus(o.stdout.as_slice(), &AtomicBool::new(false)).expect("rpus")
+}
+
+/// How many decoded frames there are, and how many carry an RPU.
+fn frames_with_rpu(r: &Rig, file: &Path) -> (usize, usize) {
+    let o = Command::new(&r.ffprobe)
+        .args(["-v", "error", "-of", "json", "-select_streams", "v:0"])
+        .args([
+            "-show_frames",
+            "-show_entries",
+            "frame_side_data=side_data_type",
+        ])
+        .arg(file)
+        .output()
+        .expect("frames");
+    assert!(o.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    let frames = v["frames"].as_array().expect("frames");
+    let tagged = frames
+        .iter()
+        .filter(|f| {
+            f["side_data_list"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|d| d["side_data_type"] == "Dolby Vision RPU Data")
+            })
+        })
+        .count();
+    (frames.len(), tagged)
+}
+
+fn upscale_x2_hevc(src: &Path, out: &Path, container: Container) -> JobSpec {
+    let mut s = spec(
+        src,
+        out,
+        PipelineSpec {
+            stages: vec![StageConfig::Upscale {
+                model: ModelRef::bundled("realesr-animevideov3"),
+                scale: 2,
+                denoise: None,
+            }],
+            ..Default::default()
+        },
+    );
+    s.output.codec = VideoCodec::Hevc10;
+    s.output.container = container;
+    s
+}
+
+/// `out` shows source frames `k0..k0 + count` with their metadata.
+fn assert_dolby_vision(r: &Rig, info: &MediaInfo, out: &Path, k0: usize, count: usize) {
+    let dv = info.video.dovi.expect("DOVI record");
+    assert_eq!((dv.profile, dv.bl_compat_id), (8, 1));
+    assert_eq!(dv.level, fs_dovi::dv_level(512, 288, 24000, 1001));
+    assert_eq!(frames_with_rpu(r, out), (count, count));
+    let geometry = Geometry {
+        src_w: 256,
+        src_h: 144,
+        crop: None,
+        out_w: 512,
+        out_h: 288,
+    };
+    let want = fs_dovi::prepare_rpus(
+        &rpus(r, &dv_fixture()),
+        k0,
+        count,
+        Conversion::Keep,
+        &geometry,
+    )
+    .expect("prepare");
+    let got: Vec<_> = rpus(r, out)
+        .frames
+        .into_iter()
+        .map(|f| f.rpu.expect("rpu"))
+        .collect();
+    assert!(got == want, "the output's RPUs differ");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dolby_vision_is_carried_over() {
+    let Some(r) = rig("dovi") else { return };
+    let src = dv_fixture();
+
+    for container in [Container::Mkv, Container::Mp4] {
+        let out = r.dir.join(format!("dv.{}", container.extension()));
+        let (info, warnings) =
+            render_with_warnings(&r, upscale_x2_hevc(&src, &out, container)).await;
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.0 == WarningCode::DynamicHdrStripped),
+            "{container:?}: {warnings:?}"
+        );
+        assert_dolby_vision(&r, &info, &out, 0, 259);
+    }
+
+    // Trimmed, starting between two frames.
+    let out = r.dir.join("trim.mkv");
+    // Frame 48 shows at 2.002 s and frame 49 at 2.044 s. Half a millisecond
+    // past frame 48, FFmpeg's seek already leaves it out.
+    for start_s in [2.02, 2.0025] {
+        let mut s = upscale_x2_hevc(&src, &out, Container::Mkv);
+        s.trim = Some(Trim {
+            start_s,
+            end_s: 5.0,
+        });
+        let (info, warnings) = render_with_warnings(&r, s).await;
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.0 == WarningCode::DynamicHdrStripped),
+            "{start_s}: {warnings:?}"
+        );
+        let count = rpus(&r, &out).frames.len();
+        assert!((70..=73).contains(&count), "{start_s}: {count} frames");
+        assert_dolby_vision(&r, &info, &out, 49, count);
+    }
+
+    // MOV can't store the configuration record: said up front.
+    let out = r.dir.join("dv.mov");
+    let (info, warnings) =
+        render_with_warnings(&r, upscale_x2_hevc(&src, &out, Container::Mov)).await;
+    assert!(info.video.dovi.is_none());
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.0 == WarningCode::DynamicHdrStripped && w.1.contains("MOV can't store")),
+        "{warnings:?}"
+    );
+
+    // AV1 can't carry it.
+    let out = r.dir.join("av1.mkv");
+    let mut s = upscale_x2_hevc(&src, &out, Container::Mkv);
+    s.output.codec = VideoCodec::Av1;
+    let (info, warnings) = render_with_warnings(&r, s).await;
+    assert!(info.video.dovi.is_none());
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.0 == WarningCode::DynamicHdrStripped && w.1.contains("only with HEVC")),
+        "{warnings:?}"
+    );
+
+    // An edit list hides the first frames: found at mux time, and the render
+    // still finishes, without Dolby Vision.
+    let cut = r.dir.join("cut.mp4");
+    let st = Command::new(&r.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            "0.2",
+            "-i",
+        ])
+        .arg(&src)
+        .args(["-c", "copy", "-strict", "unofficial"])
+        .arg(&cut)
+        .status()
+        .expect("cut");
+    assert!(st.success());
+    let out = r.dir.join("cut-out.mkv");
+    let (info, warnings) =
+        render_with_warnings(&r, upscale_x2_hevc(&cut, &out, Container::Mkv)).await;
+    assert!(info.video.dovi.is_none());
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.0 == WarningCode::DynamicHdrStripped
+                && w.1.starts_with("Couldn't keep Dolby Vision")),
+        "{warnings:?}"
+    );
     let _ = std::fs::remove_dir_all(&r.dir);
 }

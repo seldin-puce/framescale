@@ -2,8 +2,11 @@
 //! This is the single place where pipeline policy is decided. The worker
 //! only executes the plan.
 
-use fs_types::media::{AnalysisReport, ColorProfile, MediaInfo};
-use fs_types::pipeline::{JobSpec, OutputSize, PipelineError, StageConfig};
+use fs_dovi::{Conversion, Geometry, SourceRpus};
+use fs_types::media::{AnalysisReport, ColorProfile, MediaInfo, TransferCharacteristic};
+use fs_types::pipeline::{
+    Container, JobSpec, OutputSize, PipelineError, StageConfig, StageKind, VideoCodec,
+};
 use fs_types::worker::{
     DecodePlan, EncodePlan, EnginePlan, FrameFormat, HwDecode, RenderPlan, StabilizePlan,
 };
@@ -201,13 +204,6 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
             ),
         ));
     }
-    if v.dolby_vision || v.hdr10_plus {
-        warnings.push((
-            WarningCode::DynamicHdrStripped,
-            "Dolby Vision / HDR10+ dynamic metadata can't survive resizing; output is HDR10".into(),
-        ));
-    }
-
     let frame_format = if v.color.needs_high_precision() {
         FrameFormat::Rgb48
     } else {
@@ -336,11 +332,201 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
         total_frames,
         segment_frames: rate::segment_frames(conform, SEGMENT_SECONDS),
     };
+    if v.dolby_vision {
+        // The same decision as at mux time, where the frames themselves are
+        // checked too (that is where a variable rate shows).
+        match dolby_vision(i.info, i.spec, &plan) {
+            Err(why) => {
+                let result = if v.dovi.is_some_and(|d| d.profile == 5) {
+                    "The output's colors will be wrong".to_owned()
+                } else {
+                    format!("The output is {}", base_picture(i.info))
+                };
+                warnings.push((
+                    WarningCode::DynamicHdrStripped,
+                    format!("Dolby Vision is dropped: {why}. {result}"),
+                ));
+            }
+            Ok(_) if v.hdr10_plus => warnings.push((
+                WarningCode::DynamicHdrStripped,
+                "HDR10+ dynamic metadata is dropped; Dolby Vision is kept".into(),
+            )),
+            Ok(_) => {}
+        }
+    } else if v.hdr10_plus {
+        warnings.push((
+            WarningCode::DynamicHdrStripped,
+            "Dolby Vision / HDR10+ dynamic metadata can't survive resizing; output is HDR10".into(),
+        ));
+    }
+
     Ok(Planned {
         plan,
         warnings,
         encoder_fell_back: sel.fell_back,
     })
+}
+
+/// How the source's Dolby Vision metadata goes onto the render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoviPlan {
+    pub conversion: Conversion,
+    /// Base-layer compatibility id of the output.
+    pub bl_compat_id: u8,
+    /// In the source's coded orientation.
+    pub geometry: Geometry,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    /// The picture is turned at decode; active-area offsets can't follow.
+    pub rotated: bool,
+}
+
+/// What the output looks like without the dynamic metadata.
+pub fn base_picture(info: &MediaInfo) -> &'static str {
+    match info.video.color.transfer {
+        TransferCharacteristic::Pq => "HDR10",
+        TransferCharacteristic::Hlg => "HLG",
+        _ => "SDR",
+    }
+}
+
+/// Whether the render can keep the source's Dolby Vision, else why not (only
+/// meaningful for a source that has it). Every output frame must show exactly
+/// one source frame, in order.
+pub fn dolby_vision(
+    info: &MediaInfo,
+    spec: &JobSpec,
+    plan: &RenderPlan,
+) -> Result<DoviPlan, String> {
+    let v = &info.video;
+    let dovi = v
+        .dovi
+        .ok_or("the source has no Dolby Vision configuration record")?;
+    if !dovi.rpu_present || !dovi.bl_present {
+        return Err("the source's video stream lacks the base picture or the metadata".into());
+    }
+    let (conversion, bl_compat_id) = match (dovi.profile, dovi.bl_compat_id) {
+        (7, _) => (Conversion::To81, 1),
+        (8, id @ (1 | 2 | 4)) => (Conversion::Keep, id),
+        (5, _) => return Err("profile 5 has no HDR10 or SDR base picture".into()),
+        (8, id) => return Err(format!("profile 8.{id} isn't supported")),
+        (p, _) => return Err(format!("profile {p} isn't supported")),
+    };
+    if spec.output.codec != VideoCodec::Hevc10 {
+        return Err("Dolby Vision is kept only with HEVC output".into());
+    }
+    // FFmpeg's MOV muxer leaves out the DOVI configuration record.
+    if spec.output.container == Container::Mov {
+        return Err("MOV can't store it; choose MP4 or MKV".into());
+    }
+    let pipe = &spec.pipeline;
+    if pipe.slow_motion().is_some() {
+        return Err("not with slow motion".into());
+    }
+    if pipe.get(StageKind::Interpolate).is_some() {
+        return Err("not with frame interpolation".into());
+    }
+    if plan.decode.deinterlace == Some(true) {
+        return Err("not when deinterlacing to one frame per field".into());
+    }
+    let conform = plan.decode.conform_rate;
+    let near = |r: Rational, tolerance: f64| {
+        (r.as_f64() - conform.as_f64()).abs() <= conform.as_f64() * tolerance
+    };
+    if plan.encode.rate != conform
+        || !near(v.r_frame_rate, 0.0005)
+        || (v.avg_frame_rate.is_valid() && !near(v.avg_frame_rate, 0.005))
+    {
+        return Err("the frame rate is converted".into());
+    }
+    let transfer = v.color.transfer;
+    let fits = match bl_compat_id {
+        1 => transfer == TransferCharacteristic::Pq,
+        4 => transfer == TransferCharacteristic::Hlg,
+        _ => !v.color.is_hdr(),
+    };
+    if !fits || plan.encode.color.transfer != transfer {
+        return Err("the picture's transfer doesn't match the Dolby Vision profile".into());
+    }
+    let (out_w, out_h) = (plan.encode.width, plan.encode.height);
+    // The encoder pads odd sizes by a pixel.
+    if !out_w.is_multiple_of(2) || !out_h.is_multiple_of(2) {
+        return Err("the output picture needs padding".into());
+    }
+    let rotated = v.rotation % 360 != 0;
+    if rotated && plan.decode.crop.is_some() {
+        return Err("not when cropping a rotated video".into());
+    }
+    let (out_w, out_h) = if v.rotation % 180 != 0 {
+        (out_h, out_w)
+    } else {
+        (out_w, out_h)
+    };
+    let rate = |n: i64| u32::try_from(n).ok().filter(|&n| n > 0);
+    let (Some(fps_num), Some(fps_den)) = (rate(conform.num), rate(conform.den)) else {
+        return Err("the frame rate is invalid".into());
+    };
+    Ok(DoviPlan {
+        conversion,
+        bl_compat_id,
+        geometry: Geometry {
+            src_w: v.width,
+            src_h: v.height,
+            crop: plan.decode.crop.map(|c| fs_dovi::Crop {
+                x: c.x,
+                y: c.y,
+                w: c.width,
+                h: c.height,
+            }),
+            out_w,
+            out_h,
+        },
+        fps_num,
+        fps_den,
+        rotated,
+    })
+}
+
+/// The source frame shown by output frame 0, after checking that the next
+/// `rendered` source frames are the ones the decoder gave: all of them for a
+/// whole clip, and evenly spaced at the render's rate. `first_shown_s` is when
+/// the decoder's first frame shows on the source's timeline, as FFmpeg reports
+/// it (see [`crate::argv::first_frame_probe`]): near frame boundaries, or when
+/// a seek lands past its target, only FFmpeg knows which frame it starts at.
+pub fn dolby_vision_first_frame(
+    src: &SourceRpus,
+    decode: &DecodePlan,
+    dv: &DoviPlan,
+    rendered: usize,
+    first_shown_s: f64,
+) -> Result<usize, String> {
+    let frame_ns = 1e9 * f64::from(dv.fps_den) / f64::from(dv.fps_num);
+    let off = |f: &fs_dovi::SourceFrame| (f.pts_ns as f64 - first_shown_s * 1e9).abs();
+    let k0 = src
+        .frames
+        .iter()
+        .enumerate()
+        .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
+        .filter(|(_, f)| off(f) < frame_ns / 2.0)
+        .map(|(k, _)| k)
+        .ok_or("the decoder's first frame isn't in the source")?;
+    let trimmed = decode.trim_start_s > 0.0 || decode.frame_limit.is_some();
+    let available = src.frames.len();
+    let end = k0.saturating_add(rendered);
+    if end > available || (!trimmed && end != available) {
+        return Err(format!(
+            "{rendered} frames were rendered but the source has {available}"
+        ));
+    }
+    let frames = &src.frames[k0..end];
+    let even = frames.iter().enumerate().all(|(j, f)| {
+        let at = (f.pts_ns - frames[0].pts_ns) as f64;
+        (at - j as f64 * frame_ns).abs() < frame_ns / 2.0
+    });
+    if !even {
+        return Err("the source's frames aren't evenly spaced".into());
+    }
+    Ok(k0)
 }
 
 /// Rough output size for the storage preflight: bits-per-pixel heuristics per
@@ -604,5 +790,242 @@ mod tests {
             height: 1080,
         });
         assert!(compile_with(&bad, &info, &analysis).is_err());
+    }
+
+    /// A 3840×2160 23.976 fps PQ source with the given Dolby Vision profile.
+    fn dv_info(profile: u8, compat: u8) -> MediaInfo {
+        let json = format!(
+            r#"{{"streams":[{{"index":0,"codec_type":"video","codec_name":"hevc","width":3840,
+              "height":2160,"pix_fmt":"yuv420p10le","r_frame_rate":"24000/1001",
+              "avg_frame_rate":"24000/1001","color_transfer":"smpte2084",
+              "color_primaries":"bt2020","color_space":"bt2020nc","side_data_list":[
+              {{"side_data_type":"DOVI configuration record","dv_profile":{profile},"dv_level":6,
+              "rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,
+              "dv_bl_signal_compatibility_id":{compat}}}]}}],
+              "format":{{"format_name":"matroska","duration":"10"}}}}"#
+        );
+        crate::probe::parse_streams(&json, "/in.mkv").expect("parse")
+    }
+
+    fn dv_spec(codec: VideoCodec, extra: Option<StageConfig>, rate: FrameRate) -> JobSpec {
+        let mut stages = vec![StageConfig::Upscale {
+            model: ModelRef::bundled("realesr-general-x4v3"),
+            scale: 2,
+            denoise: None,
+        }];
+        stages.extend(extra);
+        JobSpec {
+            input: "/in.mkv".into(),
+            pipeline: PipelineSpec {
+                stages,
+                output_size: None,
+                frame_rate: rate,
+            },
+            output: OutputSpec {
+                path: "/out.mkv".into(),
+                codec,
+                container: Container::Mkv,
+                quality: 20,
+                encoder: EncoderPreference::Auto,
+            },
+            device: None,
+            trim: None,
+            crop: None,
+        }
+    }
+
+    fn dv_compile(info: &MediaInfo, spec: &JobSpec) -> Planned {
+        let env = EncoderEnv {
+            os: Os::Linux,
+            vendor: None,
+            usable: ["libsvtav1".to_owned(), "libx265".to_owned()].into(),
+            vaapi_device: None,
+        };
+        let analysis = AnalysisReport {
+            conform_rate: Rational::new(24000, 1001),
+            vfr_ratio: 0.0,
+            is_vfr: false,
+            field_order: FieldOrder::Progressive,
+            scene_cuts: vec![],
+            total_frames: 240,
+        };
+        compile(&PlanInputs {
+            info,
+            analysis: &analysis,
+            spec,
+            device: None,
+            encoders: &env,
+            ffmpeg: "ffmpeg",
+            segment_dir: "/tmp/seg",
+            models_dir: "/models",
+            downloads_dir: None,
+            tile_cache: None,
+            stabilize_transforms: None,
+        })
+        .expect("plan")
+    }
+
+    fn dv_warnings(p: &Planned) -> Vec<&str> {
+        p.warnings
+            .iter()
+            .filter(|w| w.0 == WarningCode::DynamicHdrStripped)
+            .map(|w| w.1.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn dolby_vision_is_kept_or_dropped() {
+        let hevc = dv_spec(VideoCodec::Hevc10, None, FrameRate::Multiply);
+        let p81 = dv_info(8, 1);
+        let p = dv_compile(&p81, &hevc);
+        assert!(dv_warnings(&p).is_empty(), "{:?}", p.warnings);
+        let dv = dolby_vision(&p81, &hevc, &p.plan).expect("kept");
+        assert_eq!((dv.conversion, dv.bl_compat_id), (Conversion::Keep, 1));
+        assert_eq!((dv.fps_num, dv.fps_den), (24000, 1001));
+
+        let p7 = dv_info(7, 6);
+        let p = dv_compile(&p7, &hevc);
+        let dv = dolby_vision(&p7, &hevc, &p.plan).expect("kept");
+        assert_eq!((dv.conversion, dv.bl_compat_id), (Conversion::To81, 1));
+
+        let dropped = |info: &MediaInfo, spec: &JobSpec, why: &str| {
+            let p = dv_compile(info, spec);
+            let e = dolby_vision(info, spec, &p.plan).expect_err(why);
+            assert!(e.contains(why), "{e}");
+            let w = dv_warnings(&p);
+            assert!(w.len() == 1 && w[0].contains(why), "{w:?}");
+        };
+        let av1 = dv_spec(VideoCodec::Av1, None, FrameRate::Multiply);
+        dropped(&p81, &av1, "only with HEVC");
+        let rife = Some(StageConfig::Interpolate {
+            model: ModelRef::bundled("rife-v4.25"),
+            factor: 2,
+            scene_threshold: 10.0,
+        });
+        let twice = dv_spec(VideoCodec::Hevc10, rife.clone(), FrameRate::Multiply);
+        dropped(&p81, &twice, "interpolation");
+        let slow = dv_spec(
+            VideoCodec::Hevc10,
+            rife,
+            FrameRate::SlowMotion { factor: 4 },
+        );
+        dropped(&p81, &slow, "slow motion");
+        let mut fields = hevc.clone();
+        fields
+            .pipeline
+            .stages
+            .insert(0, StageConfig::Deinterlace { send_field: true });
+        dropped(&p81, &fields, "per field");
+        let mut mov = hevc.clone();
+        mov.output.container = Container::Mov;
+        dropped(&p81, &mov, "MOV");
+        dropped(&dv_info(5, 0), &hevc, "profile 5");
+        dropped(&dv_info(8, 4), &hevc, "transfer");
+        let mut converted = p81.clone();
+        converted.video.r_frame_rate = Rational::new(30, 1);
+        dropped(&converted, &hevc, "frame rate");
+    }
+
+    #[test]
+    fn dolby_vision_geometry_follows_crop_and_rotation() {
+        let info = dv_info(8, 1);
+        let mut spec = dv_spec(VideoCodec::Hevc10, None, FrameRate::Multiply);
+        spec.crop = Some(Crop {
+            x: 0,
+            y: 280,
+            width: 3840,
+            height: 1600,
+        });
+        let p = dv_compile(&info, &spec);
+        let dv = dolby_vision(&info, &spec, &p.plan).expect("kept");
+        assert_eq!(
+            dv.geometry,
+            Geometry {
+                src_w: 3840,
+                src_h: 2160,
+                crop: Some(fs_dovi::Crop {
+                    x: 0,
+                    y: 280,
+                    w: 3840,
+                    h: 1600
+                }),
+                out_w: 7680,
+                out_h: 3200,
+            }
+        );
+
+        let mut turned = info.clone();
+        turned.video.rotation = 90;
+        let mut spec = dv_spec(VideoCodec::Hevc10, None, FrameRate::Multiply);
+        let p = dv_compile(&turned, &spec);
+        let dv = dolby_vision(&turned, &spec, &p.plan).expect("kept");
+        assert!(dv.rotated);
+        assert_eq!((p.plan.encode.width, p.plan.encode.height), (4320, 7680));
+        assert_eq!((dv.geometry.out_w, dv.geometry.out_h), (7680, 4320));
+        spec.crop = Some(Crop {
+            x: 0,
+            y: 0,
+            width: 2000,
+            height: 2000,
+        });
+        let p = dv_compile(&turned, &spec);
+        let e = dolby_vision(&turned, &spec, &p.plan).expect_err("rotated crop");
+        assert!(e.contains("rotated"), "{e}");
+    }
+
+    #[test]
+    fn dolby_vision_with_hdr10_plus() {
+        let mut info = dv_info(8, 1);
+        info.video.hdr10_plus = true;
+        let spec = dv_spec(VideoCodec::Hevc10, None, FrameRate::Multiply);
+        let p = dv_compile(&info, &spec);
+        assert_eq!(
+            dv_warnings(&p),
+            ["HDR10+ dynamic metadata is dropped; Dolby Vision is kept"]
+        );
+        let p = dv_compile(&info, &dv_spec(VideoCodec::Av1, None, FrameRate::Multiply));
+        assert_eq!(
+            dv_warnings(&p),
+            [
+                "Dolby Vision is dropped: Dolby Vision is kept only with HEVC output. The output is HDR10"
+            ]
+        );
+    }
+
+    #[test]
+    fn dolby_vision_frames_must_line_up() {
+        let info = dv_info(8, 1);
+        let spec = dv_spec(VideoCodec::Hevc10, None, FrameRate::Multiply);
+        let mut p = dv_compile(&info, &spec).plan;
+        let dv = dolby_vision(&info, &spec, &p).expect("kept");
+        // Millisecond timestamps, as Matroska has them.
+        let mut src = SourceRpus {
+            frames: (0..48)
+                .map(|i| fs_dovi::SourceFrame {
+                    pts_ns: (i64::from(i) * 1001 + 12) / 24 * 1_000_000,
+                    rpu: None,
+                })
+                .collect(),
+        };
+        let first = |src: &SourceRpus, p: &RenderPlan, n, at| {
+            dolby_vision_first_frame(src, &p.decode, &dv, n, at)
+        };
+        p.decode.frame_limit = None;
+        assert_eq!(first(&src, &p, 48, 0.0), Ok(0));
+        assert!(
+            first(&src, &p, 47, 0.0).is_err(),
+            "the whole clip or nothing"
+        );
+        p.decode.trim_start_s = 0.5;
+        p.decode.frame_limit = Some(24);
+        // Frame 12 is at 0.5005 s (0.501 s in milliseconds).
+        assert_eq!(first(&src, &p, 24, 0.5005), Ok(12));
+        // FFmpeg's pick counts, even a frame later than the trim suggests.
+        assert_eq!(first(&src, &p, 24, 0.5422), Ok(13));
+        assert!(first(&src, &p, 24, 9.0).is_err(), "not a source frame");
+        assert!(first(&src, &p, 37, 0.5005).is_err(), "past the end");
+        // A dropped frame.
+        src.frames.remove(20);
+        assert!(first(&src, &p, 24, 0.5005).is_err());
     }
 }

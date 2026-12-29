@@ -112,6 +112,7 @@ function fakeInfo(path: string, i: number): MediaInfo {
       rotation: 0,
       fieldOrder: vhs ? "bottomFirst" : "progressive",
       dolbyVision: false,
+      dovi: null,
       hdr10Plus: false,
     },
     audio: [{ index: 1, codec: "aac", channels: 2, sampleRate: 48000, startTime: 0, language: "eng" }],

@@ -86,6 +86,9 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
   VideoToolbox), with software x265 / SVT-AV1 / x264 as fallback.
 - HDR10 and HLG are carried through, and anamorphic (non-square pixel) video
   keeps its aspect ratio.
+- Dolby Vision profile 8 (8.1, 8.2, 8.4) is kept, and profile 7 is converted to
+  8.1, with HEVC output in MP4 or MKV; not with frame interpolation or slow
+  motion. Profile 5 isn't supported.
 - Audio, subtitles, chapters and metadata are carried over. Audio is copied
   bit-exact whenever the container accepts it.
 - Existing files are never overwritten.

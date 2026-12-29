@@ -17,6 +17,7 @@ export type { Crop } from "./generated/Crop";
 export type { DeviceKind } from "./generated/DeviceKind";
 export type { DeviceTelemetry } from "./generated/DeviceTelemetry";
 export type { DeviceUuid } from "./generated/DeviceUuid";
+export type { DoviInfo } from "./generated/DoviInfo";
 export type { DownloadProgress } from "./generated/DownloadProgress";
 export type { EcoMode } from "./generated/EcoMode";
 export type { EcoState } from "./generated/EcoState";

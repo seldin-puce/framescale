@@ -1,6 +1,7 @@
 import type { Container, VideoCodec } from "@framescale/ipc-types";
 import { FolderOpen, RotateCcw } from "lucide-react";
 import { backend } from "@/ipc";
+import { dolbyVisionNote } from "@/lib/dolbyVision";
 import { prettyDir } from "@/lib/format";
 import { CODEC_ENCODERS, containerAccepts, outputTag, useApp } from "@/stores/app";
 import { Tooltip } from "../ui/Tooltip";
@@ -31,6 +32,8 @@ export function OutputSettings() {
   const encoders = useApp((s) => s.hardware?.encoders ?? NO_ENCODERS);
   const available = (c: (typeof CODECS)[number]) => encoders.length === 0 || c.encoders.some((e) => encoders.includes(e));
   const hw = (c: (typeof CODECS)[number]) => c.encoders.some((e) => !e.startsWith("lib") && encoders.includes(e));
+  const stages = useApp((s) => s.stages);
+  const dovi = useApp((s) => s.selectedSource()?.info?.video.dovi ?? null);
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -66,6 +69,7 @@ export function OutputSettings() {
         <input type="range" min={12} max={34} value={46 - output.quality} onChange={(e) => setOutput({ quality: 46 - Number(e.target.value) })} aria-label="Quality" className="accent-accent" />
       </label>
       <SaveTo />
+      {dovi && <p className="text-[10px] text-fg-subtle">{dolbyVisionNote(dovi, output.codec, output.container, stages)}</p>}
       <Tooltip label="Primaries, transfer (incl. PQ/HLG), matrix and range are carried from source to output. Audio is copied bit-exact.">
         <p className="cursor-help text-[10px] text-fg-subtle">Color &amp; audio passthrough · HDR10 preserved</p>
       </Tooltip>
