@@ -463,7 +463,8 @@ impl Trim {
     pub fn problem(&self) -> Option<&'static str> {
         if !(self.start_s.is_finite() && self.end_s.is_finite()) || self.start_s < 0.0 {
             Some("the trim times aren't valid")
-        } else if self.end_s - self.start_s < 0.1 {
+        // The allowance: `start + 0.1 - start` can come out just under 0.1.
+        } else if self.end_s - self.start_s < 0.1 - 1e-9 {
             Some("the trimmed part must be at least 0.1 s long")
         } else {
             None
@@ -705,6 +706,17 @@ mod tests {
             .problem()
             .is_some()
         );
+        // The preview's one-frame still asks for exactly 0.1 s.
+        let start_s = 661.0 / 60.0;
+        let still = Trim {
+            start_s,
+            end_s: start_s + 0.1,
+        };
+        assert!(
+            still.end_s - still.start_s < 0.1,
+            "the float case this covers"
+        );
+        assert_eq!(still.problem(), None);
         // Old journal entries have no trim, crop, size or rate.
         let old = r#"{"input":"a","pipeline":{"stages":[]},"output":{"path":"o","codec":"av1",
             "container":"mp4","quality":20,"encoder":"auto"},"device":null}"#;
