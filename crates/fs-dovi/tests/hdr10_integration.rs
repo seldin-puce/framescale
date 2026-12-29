@@ -79,10 +79,11 @@ fn frames(t: &Tools, file: &Path) -> Vec<String> {
 
 /// The fields of one side data block of a frame.
 fn side_data<'a>(frame: &'a str, kind: &str) -> &'a str {
-    let header = format!("side_data_type={kind}\n");
+    // By whole lines: ffprobe ends them with \r\n on Windows.
+    let header = format!("side_data_type={kind}");
     frame
         .split("[SIDE_DATA]")
-        .find(|s| s.contains(&header))
+        .find(|s| s.lines().any(|l| l == header))
         .unwrap_or_else(|| panic!("no {kind} in {frame}"))
 }
 
