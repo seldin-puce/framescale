@@ -338,7 +338,7 @@ export function createDemoBackend(): Backend {
       customModels = customModels.filter((m) => m.id !== id);
     },
     async updatePrefs() {
-      return { auto: updateChecks, lastCheck: null, current: "0.2.3", managed: null };
+      return { auto: updateChecks, lastCheck: null, current: "0.2.4", managed: null };
     },
     async setUpdateChecks(enabled) {
       updateChecks = enabled;
