@@ -5,7 +5,7 @@ import { backend } from "@/ipc";
 import { LINKS, hasDonationLinks } from "@/lib/links";
 import { useApp } from "@/stores/app";
 
-const VERSION = "0.2.4";
+const VERSION = "0.2.5";
 
 /** Manual check, and the daily automatic one (off unless the user turned it on). */
 function Updates() {
