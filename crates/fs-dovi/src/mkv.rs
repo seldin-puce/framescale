@@ -1,4 +1,4 @@
-//! Matroska and length-prefixed HEVC structures shared by the reader and the injector.
+//! Matroska and length-prefixed HEVC structures shared by the reader and the rewriters.
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,7 @@ pub(crate) const CLUSTER_TIMESTAMP: u32 = 0xE7;
 pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
 pub(crate) const BLOCK_GROUP: u32 = 0xA0;
 pub(crate) const BLOCK: u32 = 0xA1;
+pub(crate) const REFERENCE_BLOCK: u32 = 0xFB;
 pub(crate) const PREV_SIZE: u32 = 0xAB;
 pub(crate) const POSITION: u32 = 0xA7;
 
@@ -129,11 +130,29 @@ pub(crate) fn timestamp_scale(info: &[u8]) -> Result<u64> {
     Ok(1_000_000)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Codec {
+    /// `nal_len`: bytes of each NAL length prefix.
+    Hevc {
+        nal_len: usize,
+    },
+    Av1,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct VideoTrack {
     pub number: u64,
-    /// Bytes of each NAL length prefix.
-    pub nal_len: usize,
+    pub codec: Codec,
+}
+
+impl VideoTrack {
+    /// The NAL length size of an HEVC track; an error for any other.
+    pub fn nal_len(self) -> Result<usize> {
+        match self.codec {
+            Codec::Hevc { nal_len } => Ok(nal_len),
+            Codec::Av1 => Err(Error::Unsupported("expected HEVC, found V_AV1".into())),
+        }
+    }
 }
 
 /// Parses a TrackEntry body; `None` for tracks other than video.
@@ -154,7 +173,8 @@ pub(crate) fn video_track(entry: &[u8]) -> Result<Option<VideoTrack>> {
         return Ok(None);
     }
     let codec = codec.split(|&b| b == 0).next().unwrap_or_default();
-    if codec != b"V_MPEGH/ISO/HEVC" {
+    let av1 = codec == b"V_AV1";
+    if !av1 && codec != b"V_MPEGH/ISO/HEVC" {
         return Err(Error::Unsupported(format!(
             "expected HEVC, found {}",
             String::from_utf8_lossy(codec)
@@ -163,13 +183,21 @@ pub(crate) fn video_track(entry: &[u8]) -> Result<Option<VideoTrack>> {
     if encoded {
         return Err(Error::Unsupported("compressed or encrypted track".into()));
     }
+    if av1 {
+        return Ok(Some(VideoTrack {
+            number,
+            codec: Codec::Av1,
+        }));
+    }
     // An hvcC record, not Annex B parameter sets (which start with a start code).
     if private.len() < 23 || private.starts_with(&[0, 0]) {
         return Err(Error::Unsupported("missing hvcC codec data".into()));
     }
     Ok(Some(VideoTrack {
         number,
-        nal_len: usize::from(private[21] & 3) + 1,
+        codec: Codec::Hevc {
+            nal_len: usize::from(private[21] & 3) + 1,
+        },
     }))
 }
 
@@ -226,6 +254,21 @@ pub(crate) fn nals(mut data: &[u8], nal_len: usize) -> Result<Vec<&[u8]>> {
         data = rest;
     }
     Ok(out)
+}
+
+/// Appends NAL units, each with its length prefix.
+pub(crate) fn push_nals(out: &mut Vec<u8>, nals: &[&[u8]], nal_len: usize) -> Result<()> {
+    for nal in nals {
+        let len = nal.len() as u64;
+        if len >> (8 * nal_len) != 0 {
+            return Err(Error::Unsupported(format!(
+                "a {len}-byte NAL does not fit {nal_len}-byte lengths"
+            )));
+        }
+        out.extend_from_slice(&len.to_be_bytes()[8 - nal_len..]);
+        out.extend_from_slice(nal);
+    }
+    Ok(())
 }
 
 pub(crate) fn nal_type(nal: &[u8]) -> Option<u8> {

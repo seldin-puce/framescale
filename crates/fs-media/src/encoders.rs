@@ -458,6 +458,10 @@ fn build(
         }
         _ => args = Vec::new(),
     }
+    // Raw frames carry no metadata to the hardware encoders.
+    if hdr == HdrEmbedding::TagsOnly && matches!(codec, VideoCodec::Hevc10 | VideoCodec::Av1) {
+        hdr = HdrEmbedding::AfterEncode;
+    }
 
     EncoderSelection {
         encoder: enc.to_owned(),
@@ -542,6 +546,20 @@ mod tests {
         assert_eq!(s.encoder, "hevc_nvenc");
         assert_eq!(s.pix_fmt, "p010le");
         assert!(s.args.windows(2).any(|w| w == ["-profile:v", "main10"]));
+        assert_eq!(s.hdr, HdrEmbedding::AfterEncode);
+    }
+
+    #[test]
+    fn prores_hdr_is_tags_only() {
+        let mac = env(Os::MacOs, Some(Vendor::Apple), &["prores_videotoolbox"]);
+        let s = select(
+            VideoCodec::ProRes422Hq,
+            EncoderPreference::Auto,
+            &color(true),
+            T,
+            &mac,
+        )
+        .expect("mac");
         assert_eq!(s.hdr, HdrEmbedding::TagsOnly);
     }
 
@@ -645,7 +663,10 @@ mod tests {
             &e,
         )
         .expect("av1");
-        assert_eq!(a.encoder, "av1_vaapi");
+        assert_eq!(
+            (a.encoder.as_str(), a.hdr),
+            ("av1_vaapi", HdrEmbedding::AfterEncode)
+        );
     }
 
     #[test]

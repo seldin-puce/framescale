@@ -1,6 +1,6 @@
 [package]
 name = "fs-dovi"
-description = "Keeps Dolby Vision RPUs and the DOVI configuration record across an HEVC re-encode."
+description = "Writes Dolby Vision and HDR10 metadata into re-encoded video."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

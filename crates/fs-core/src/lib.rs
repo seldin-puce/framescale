@@ -9,6 +9,7 @@
 
 pub mod compare;
 mod dovi;
+mod hdr10;
 pub mod janitor;
 pub mod preview;
 pub mod recovery;

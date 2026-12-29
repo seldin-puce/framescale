@@ -1,19 +1,26 @@
-//! Keeps Dolby Vision metadata across an HEVC re-encode.
+//! Writes bitstream metadata into the encoded video: Dolby Vision and HDR10.
 //!
-//! [`read_source_rpus`] collects the per-frame RPU NALs from the source (as a
-//! video-only Matroska stream), [`prepare_rpus`] maps them onto the output
-//! frames, and [`inject`] appends them to the encoded Matroska file together
-//! with the DOVI configuration record.
+//! Dolby Vision is kept across an HEVC re-encode: [`read_source_rpus`] collects
+//! the per-frame RPU NALs from the source (as a video-only Matroska stream),
+//! [`prepare_rpus`] maps them onto the output frames, and [`inject`] appends
+//! them to the encoded Matroska file together with the DOVI configuration
+//! record.
+//!
+//! [`add_hdr10`] adds the HDR10 static metadata (mastering display and light
+//! levels) that hardware HEVC and AV1 encoders leave out.
 #![forbid(unsafe_code)]
 
 mod config;
 mod ebml;
+mod hdr10;
 mod inject;
 mod mkv;
+mod rewrite;
 mod rpu;
 mod source;
 
 pub use config::{DoviConfig, dv_level};
+pub use hdr10::{Hdr10, Hdr10Stats, LightLevel, Mastering, add_hdr10};
 pub use inject::{InjectStats, inject};
 pub use rpu::{Conversion, Crop, Geometry, has_active_area, prepare_rpus};
 pub use source::{SourceFrame, SourceRpus, read_source_rpus};

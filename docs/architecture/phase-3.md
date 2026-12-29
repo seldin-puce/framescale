@@ -166,9 +166,10 @@ than the 9070 XT, which the default ranking correctly avoids.
 - **2 s preview rendering** + `fs://` protocol, and real **thumbnails**: the
   viewport shows a labelled procedural sample until then.
 - HDR10 *static* metadata: embedded in the bitstream by **x265** (HEVC) and
-  SVT-AV1 (AV1), verified by a round-trip test. Hardware encoders stay
-  tags-only (warned in the UI);
-  SVT-AV1 embeds it in the bitstream.
+  SVT-AV1 (AV1), verified by a round-trip test. Hardware HEVC and AV1 encoders
+  get raw frames without it, so `fs-dovi::add_hdr10` writes it into every
+  keyframe of the encoded video before the mux (prefix SEI / metadata OBUs).
+  Only ProRes stays tags-only (warned in the UI).
 - macOS: battery state and GPU temperature (IOKit) not yet wired; Linux/Windows are.
 - One unexplained `fs-core` job-test failure (worker exited "usage" with no
   message) in ~30 runs; not reproduced since. Failure messages now carry the

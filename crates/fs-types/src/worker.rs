@@ -76,8 +76,11 @@ pub enum HdrEmbedding {
     NotApplicable,
     /// Written into the bitstream via encoder parameters (SVT-AV1).
     Bitstream,
+    /// Written into the bitstream after encoding (hardware HEVC/AV1 encoders),
+    /// added to every keyframe before muxing.
+    AfterEncode,
     /// Transfer, primaries and matrix tags only (enough for displays to switch
-    /// to HDR). Mastering and CLL values are not embedded.
+    /// to HDR). Only for codecs that can't carry mastering and CLL (ProRes).
     TagsOnly,
 }
 

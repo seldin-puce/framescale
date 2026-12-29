@@ -84,8 +84,9 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 - HEVC 10-bit, AV1 10-bit or H.264 in MP4, MKV or MOV; ProRes 422 HQ / 4444 on
   macOS. Uses hardware encoders where available (NVENC, AMF, Quick Sync, VAAPI,
   VideoToolbox), with software x265 / SVT-AV1 / x264 as fallback.
-- HDR10 and HLG are carried through, and anamorphic (non-square pixel) video
-  keeps its aspect ratio.
+- HDR10 and HLG are carried through, including HDR10's mastering-display and
+  light-level (MaxCLL/MaxFALL) values with HEVC and AV1 output, and anamorphic
+  (non-square pixel) video keeps its aspect ratio.
 - Dolby Vision profile 8 (8.1, 8.2, 8.4) is kept, and profile 7 is converted to
   8.1, with HEVC output in MP4 or MKV; not with frame interpolation or slow
   motion. Profile 5 isn't supported.

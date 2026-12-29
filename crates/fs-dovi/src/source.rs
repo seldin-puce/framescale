@@ -38,6 +38,9 @@ pub fn read_source_rpus(r: impl Read, cancel: &AtomicBool) -> Result<SourceRpus>
                 for (id, entry) in children(&body)? {
                     if id == mkv::TRACK_ENTRY && track.is_none() {
                         track = mkv::video_track(entry)?;
+                        if let Some(track) = track {
+                            track.nal_len()?;
+                        }
                     }
                 }
             }
@@ -84,7 +87,7 @@ fn frame(
     if block.track != track.number {
         return Ok(None);
     }
-    let rpu = mkv::nals(block.data, track.nal_len)?
+    let rpu = mkv::nals(block.data, track.nal_len()?)?
         .into_iter()
         .rev()
         .find(|n| mkv::nal_type(n) == Some(mkv::NAL_DV_RPU))

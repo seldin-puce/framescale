@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +13,8 @@ use fs_media::{analyze, mux, plan, probe, rate};
 use fs_proc::{Ledger, TreeHandle};
 use fs_types::pipeline::{EncoderPreference, StageConfig};
 use fs_types::worker::{
-    HwDecode, PROTOCOL_VERSION, RenderPlan, StartPoint, WorkerCommand, WorkerEvent, WorkerJob,
+    HdrEmbedding, HwDecode, PROTOCOL_VERSION, RenderPlan, StartPoint, WorkerCommand, WorkerEvent,
+    WorkerJob,
 };
 use fs_types::{
     FailureKind, GpuDevice, JobEvent, JobId, JobProgress, JobState, MediaInfo, PauseMode,
@@ -22,6 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::dovi::DoviStep;
+use crate::hdr10::{Hdr10Step, hdr10_meta};
 use crate::janitor::lock_dir;
 use crate::recovery::{Action, RecoveryPolicy, WorkerExit};
 use crate::storage;
@@ -181,12 +184,31 @@ impl Ctx<'_> {
     /// Run the blocking Dolby Vision step; Cancel stops it.
     async fn add_dolby_vision(&mut self, step: DoviStep) -> Result<Result<(), String>, Cancelled> {
         let stop = step.stop_handle();
-        let mut task = tokio::task::spawn_blocking(move || step.run());
+        self.blocking(move || step.run(), move || stop.stop()).await
+    }
+
+    /// Run the blocking HDR10 metadata step; Cancel stops it.
+    async fn add_hdr10(&mut self, step: Hdr10Step) -> Result<Result<(), String>, Cancelled> {
+        let stop = step.stop_handle();
+        self.blocking(
+            move || step.run(),
+            move || stop.store(true, Ordering::SeqCst),
+        )
+        .await
+    }
+
+    /// Run a blocking step; Cancel calls `stop` and waits for it to end.
+    async fn blocking(
+        &mut self,
+        run: impl FnOnce() -> Result<(), String> + Send + 'static,
+        stop: impl FnOnce(),
+    ) -> Result<Result<(), String>, Cancelled> {
+        let mut task = tokio::task::spawn_blocking(run);
         loop {
             tokio::select! {
                 r = &mut task => return Ok(r.unwrap_or_else(|e| Err(e.to_string()))),
                 c = self.cmds.recv() => if matches!(c, Some(JobCommand::Cancel) | None) {
-                    stop.stop();
+                    stop();
                     let _ = task.await;
                     return Err(Cancelled);
                 },
@@ -479,9 +501,38 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
     ctx.state(JobState::Muxing, None);
     let info = probe_async(&ctx.svc.ffprobe, Path::new(&spec.input)).await?;
 
+    // --- 4a. HDR10: the metadata the hardware encoder couldn't write -------------------
+    let mut hdr10_added = false;
+    let mut video = video;
+    if plan.encode.hdr == HdrEmbedding::AfterEncode
+        && let Some(meta) = hdr10_meta(&plan.encode.color)
+    {
+        ctx.state(JobState::Muxing, Some("Adding HDR10 metadata".into()));
+        let tagged = job_dir.join("video-hdr.mkv");
+        match ctx
+            .add_hdr10(Hdr10Step::new(meta, video.clone(), tagged.clone()))
+            .await
+        {
+            Err(Cancelled) => return Ok(JobState::Cancelled),
+            Ok(Ok(())) => {
+                // Not needed any more, and as large as its replacement.
+                let _ = std::fs::remove_file(&video);
+                video = tagged;
+                hdr10_added = true;
+            }
+            Ok(Err(e)) => ctx.warn(
+                WarningCode::HdrStaticMetadataTagsOnly,
+                format!(
+                    "Couldn't add the HDR10 metadata (mastering display and light levels): {e}. \
+                     The output is tagged as HDR without it"
+                ),
+            ),
+        }
+        ctx.state(JobState::Muxing, None);
+    }
+
     // --- 4b. Dolby Vision: the source's metadata onto the rendered frames --------------
     let mut dolby_vision = false;
-    let mut video = video;
     if info.video.dolby_vision
         && let Ok(dv) = plan::dolby_vision(&info, &spec, &plan)
     {
@@ -574,6 +625,17 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                  The output is {}",
                 plan::base_picture(&info)
             ),
+        );
+    }
+    if hdr10_added
+        && out_info.video.color.mastering.is_none()
+        && out_info.video.color.content_light.is_none()
+    {
+        ctx.warn(
+            WarningCode::HdrStaticMetadataTagsOnly,
+            "Couldn't add the HDR10 metadata: the output file lacks it. \
+             The output is tagged as HDR without it"
+                .into(),
         );
     }
     std::fs::rename(&part, &out_path)

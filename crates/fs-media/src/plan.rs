@@ -239,12 +239,14 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
             format!("no usable hardware encoder; using {}", sel.encoder),
         ));
     }
-    if sel.hdr == fs_types::worker::HdrEmbedding::TagsOnly && v.color.mastering.is_some() {
+    if sel.hdr == fs_types::worker::HdrEmbedding::TagsOnly
+        && (v.color.mastering.is_some() || v.color.content_light.is_some())
+    {
         warnings.push((
             WarningCode::HdrStaticMetadataTagsOnly,
             format!(
-                "{} will tag the output PQ/HLG + BT.2020, but mastering-display and \
-                 content-light values are not embedded; choose AV1 to keep them",
+                "{} tags the output as HDR, but can't carry the source's mastering-display \
+                 and light-level values; choose HEVC or AV1 to keep them",
                 sel.encoder
             ),
         ));
@@ -863,6 +865,51 @@ mod tests {
             stabilize_transforms: None,
         })
         .expect("plan")
+    }
+
+    #[test]
+    fn warns_only_when_hdr10_metadata_cant_be_carried() {
+        let mut info = dv_info(8, 1);
+        info.video.color.content_light = Some(ContentLightLevel {
+            max_cll: 1000,
+            max_fall: 400,
+        });
+        let analysis = AnalysisReport {
+            conform_rate: Rational::new(24000, 1001),
+            vfr_ratio: 0.0,
+            is_vfr: false,
+            field_order: FieldOrder::Progressive,
+            scene_cuts: vec![],
+            total_frames: 240,
+        };
+        let warned = |codec, encoder: &str| {
+            let spec = dv_spec(codec, None, FrameRate::Multiply);
+            let env = EncoderEnv {
+                os: Os::MacOs,
+                vendor: Some(fs_types::Vendor::Apple),
+                usable: [encoder.to_owned()].into(),
+                vaapi_device: None,
+            };
+            let p = compile(&PlanInputs {
+                info: &info,
+                analysis: &analysis,
+                spec: &spec,
+                device: None,
+                encoders: &env,
+                ffmpeg: "ffmpeg",
+                segment_dir: "/tmp/seg",
+                models_dir: "/models",
+                downloads_dir: None,
+                tile_cache: None,
+                stabilize_transforms: None,
+            })
+            .expect("plan");
+            p.warnings
+                .iter()
+                .any(|w| w.0 == WarningCode::HdrStaticMetadataTagsOnly)
+        };
+        assert!(warned(VideoCodec::ProRes422Hq, "prores_videotoolbox"));
+        assert!(!warned(VideoCodec::Hevc10, "hevc_videotoolbox"));
     }
 
     fn dv_warnings(p: &Planned) -> Vec<&str> {
