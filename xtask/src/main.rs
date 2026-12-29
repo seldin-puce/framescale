@@ -38,7 +38,13 @@ enum Cmd {
         stub: bool,
     },
     /// Download and extract the bundled models (CodeFormer's terms: THIRD_PARTY_NOTICES.md).
-    Models,
+    Models {
+        /// Skip the on-demand models (CodeFormer, ~189 MB), which the app
+        /// downloads itself on first use; only tests and tools need them here.
+        /// For builds without network access to those files, e.g. a Flatpak.
+        #[arg(long)]
+        bundled_only: bool,
+    },
     /// Fetch + verify the pinned ncnn source into `.cache/ncnn/src` (used by fs-engine's build.rs).
     Ncnn,
     /// Fill in empty `sha256 = ""` entries in the manifest (trust-on-first-pin).
@@ -88,10 +94,10 @@ fn main() -> Result<()> {
         Cmd::Setup(t) => {
             sidecars::fetch_ncnn(&m)?;
             sidecars::run(&m, &t.resolve()?, false)?;
-            models::run(&m)
+            models::run(&m, false)
         }
         Cmd::Sidecars { target, stub } => sidecars::run(&m, &target.resolve()?, stub),
-        Cmd::Models => models::run(&m),
+        Cmd::Models { bundled_only } => models::run(&m, bundled_only),
         Cmd::Ncnn => {
             sidecars::fetch_ncnn(&m).map(|p| eprintln!("  ✓ ncnn source → {}", p.display()))
         }

@@ -7,24 +7,35 @@ use crate::manifest::Manifest;
 use crate::{archive, fetch, util};
 use fs_convert::convert;
 
-pub fn run(m: &Manifest) -> Result<()> {
+/// `bundled_only`: leave out the on-demand models (and their existing copies
+/// in `target/ondemand-models`).
+pub fn run(m: &Manifest, bundled_only: bool) -> Result<()> {
     let bundled = util::tauri_dir().join("resources/models");
     let ondemand = ondemand_root();
     let root = |model: &crate::manifest::Model| {
         if model.ondemand { &ondemand } else { &bundled }
     };
+    let wanted = |model: &&crate::manifest::Model| !(bundled_only && model.ondemand);
     // Several entries may share a destination (single-file artifacts): clear
     // each destination once, before anything is written into it. An
     // on-demand model's old bundled copy goes too.
     let mut cleared = std::collections::HashSet::new();
     for model in &m.models {
-        for dest in [root(model).join(&model.dest), bundled.join(&model.dest)] {
+        let mut dests = vec![bundled.join(&model.dest)];
+        if wanted(&model) {
+            dests.push(root(model).join(&model.dest));
+        }
+        for dest in dests {
             if cleared.insert(dest.clone()) && dest.exists() {
                 std::fs::remove_dir_all(&dest)?;
             }
         }
     }
-    for model in &m.models {
+    let skipped = m.models.iter().filter(|model| !wanted(model)).count();
+    if skipped > 0 {
+        eprintln!("  · skipping {skipped} on-demand model files (--bundled-only)");
+    }
+    for model in m.models.iter().filter(wanted) {
         let fetched = fetch::fetch(&model.artifact)?;
         let dest = root(model).join(&model.dest);
         if model.ondemand {
