@@ -110,17 +110,24 @@ impl<R: Read> Reader<R> {
     }
 
     pub fn body(&mut self, h: Header) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.body_into(h, &mut out)?;
+        Ok(out)
+    }
+
+    /// Like [`Reader::body`], into a buffer that keeps its allocation.
+    pub fn body_into(&mut self, h: Header, out: &mut Vec<u8>) -> Result<()> {
         let size = h.known_size()?;
         if size > MAX_BUFFERED {
             return Err(invalid(format!("element {:#X} is too large", h.id)));
         }
-        let mut out = Vec::new();
-        (&mut self.inner).take(size).read_to_end(&mut out)?;
+        out.clear();
+        (&mut self.inner).take(size).read_to_end(out)?;
         if out.len() as u64 != size {
             return Err(invalid("truncated element"));
         }
         self.pos += size;
-        Ok(out)
+        Ok(())
     }
 
     pub fn skip(&mut self, h: Header) -> Result<()> {

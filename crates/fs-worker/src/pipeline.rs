@@ -311,15 +311,15 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
     } else {
         decode_from
     };
-    let argv = fs_media::argv::decode(&plan.decode, seek_to);
-    let mut decoder = Decoder::spawn(
-        &plan.ffmpeg,
-        &argv,
-        plan.decode.width,
-        plan.decode.height,
-        plan.decode.frame_format,
-        ctrl.clone(),
-    )
+    let d = &plan.decode;
+    let (w, h, format) = (d.width, d.height, d.frame_format);
+    let mut decoder = if d.enhancement {
+        let argv = fs_media::argv::decode_layers(d, seek_to);
+        Decoder::spawn_layered(&plan.ffmpeg, &argv, w, h, format, ctrl.clone())
+    } else {
+        let argv = fs_media::argv::decode(d, seek_to);
+        Decoder::spawn(&plan.ffmpeg, &argv, w, h, format, ctrl.clone())
+    }
     .map_err(|e| Fatal::new(FailureKind::Io, format!("could not start decoder: {e}")))?;
     for _ in seek_to..decode_from {
         match decoder.recv() {
@@ -534,8 +534,17 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
     }
 
     if finished_cleanly && !limit_hit {
-        let (status, log) = decoder.finish();
-        if let Ok(l) = log.lock() {
+        let end = decoder.finish();
+        if end.incomplete > 0 {
+            emitter.send(&WorkerEvent::Warning {
+                code: WarningCode::CorruptPackets,
+                message: format!(
+                    "{} frames have a missing or damaged Dolby Vision enhancement layer",
+                    end.incomplete
+                ),
+            });
+        }
+        if let Ok(l) = end.log.lock() {
             if l.corrupt > 0 {
                 emitter.send(&WorkerEvent::Warning {
                     code: WarningCode::CorruptPackets,
@@ -545,7 +554,7 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
                     ),
                 });
             }
-            if !status.is_some_and(|s| s.success()) && final_result.is_ok() {
+            if !end.ok && final_result.is_ok() {
                 let kind = l
                     .worst()
                     .and_then(|i| i.failure_kind())

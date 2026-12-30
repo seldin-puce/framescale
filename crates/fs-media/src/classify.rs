@@ -105,6 +105,8 @@ const RULES: &[(&str, FfmpegIssue)] = &[
     ("corrupt decoded frame", FfmpegIssue::CorruptInput),
     ("concealing", FfmpegIssue::CorruptInput),
     ("missing picture in access unit", FfmpegIssue::CorruptInput),
+    ("The cu_qp_delta", FfmpegIssue::CorruptInput),
+    ("CABAC_MAX_BIN", FfmpegIssue::CorruptInput),
     ("Broken pipe", FfmpegIssue::BrokenPipe),
     ("Cannot allocate memory", FfmpegIssue::OutOfMemory),
 ];
@@ -145,6 +147,10 @@ mod tests {
                 FfmpegIssue::CorruptInput,
             ),
             (
+                "[hevc @ 0x3] The cu_qp_delta -55 is outside the valid range [-32, 31].",
+                FfmpegIssue::CorruptInput,
+            ),
+            (
                 "[AVHWDeviceContext @ 0x4] Failed to initialise VAAPI connection: -1 (unknown libva error).",
                 FfmpegIssue::HwDecodeFailed,
             ),
@@ -161,6 +167,11 @@ mod tests {
             assert_eq!(classify(line), Some(want), "{line}");
         }
         assert_eq!(classify("frame=  100 fps= 25"), None);
+        // Normal for profile 7 after a seek.
+        assert_eq!(
+            classify("[hevc @ 0x3] Multiple Dolby Vision RPUs found in one AU. Skipping previous."),
+            None
+        );
         assert_eq!(
             FfmpegIssue::NoSpace.failure_kind(),
             Some(FailureKind::DiskFull)

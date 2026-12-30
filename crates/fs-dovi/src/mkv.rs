@@ -21,16 +21,24 @@ pub(crate) const REFERENCE_BLOCK: u32 = 0xFB;
 pub(crate) const PREV_SIZE: u32 = 0xAB;
 pub(crate) const POSITION: u32 = 0xA7;
 
-const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
-const TRACK_NUMBER: u32 = 0xD7;
-const TRACK_TYPE: u32 = 0x83;
-const CODEC_ID: u32 = 0x86;
+pub(crate) const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
+pub(crate) const TRACK_NUMBER: u32 = 0xD7;
+pub(crate) const TRACK_TYPE: u32 = 0x83;
+pub(crate) const CODEC_ID: u32 = 0x86;
+pub(crate) const TRACK_UID: u32 = 0x73C5;
+pub(crate) const DEFAULT_DURATION: u32 = 0x23_E383;
+pub(crate) const VIDEO: u32 = 0xE0;
+pub(crate) const PIXEL_WIDTH: u32 = 0xB0;
+pub(crate) const PIXEL_HEIGHT: u32 = 0xBA;
+pub(crate) const COLOUR: u32 = 0x55B0;
+pub(crate) const COLOUR_SPACE: u32 = 0x2E_B524;
 const CODEC_PRIVATE: u32 = 0x63A2;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
 
 pub(crate) const NAL_EOS: u8 = 36;
 pub(crate) const NAL_EOB: u8 = 37;
 pub(crate) const NAL_DV_RPU: u8 = 62;
+pub(crate) const NAL_DV_EL: u8 = 63;
 
 /// SilentTracks, BlockGroup, SimpleBlock and the other elements a Cluster may hold.
 const CLUSTER_CHILDREN: [u32; 9] = [
@@ -201,6 +209,38 @@ pub(crate) fn video_track(entry: &[u8]) -> Result<Option<VideoTrack>> {
     }))
 }
 
+/// What a video TrackEntry says about its pictures.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Picture {
+    pub width: u64,
+    pub height: u64,
+    /// Nanoseconds per frame.
+    pub default_duration: Option<u64>,
+    /// The body of the Colour element, as stored.
+    pub colour: Option<Vec<u8>>,
+}
+
+pub(crate) fn picture(entry: &[u8]) -> Result<Picture> {
+    let mut out = Picture::default();
+    for (id, body) in children(entry)? {
+        match id {
+            DEFAULT_DURATION => out.default_duration = Some(uint(body)?),
+            VIDEO => {
+                for (id, body) in children(body)? {
+                    match id {
+                        PIXEL_WIDTH => out.width = uint(body)?,
+                        PIXEL_HEIGHT => out.height = uint(body)?,
+                        COLOUR => out.colour = Some(body.to_vec()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// A Block or SimpleBlock body.
 pub(crate) struct Block<'a> {
     pub track: u64,
@@ -273,4 +313,67 @@ pub(crate) fn push_nals(out: &mut Vec<u8>, nals: &[&[u8]], nal_len: usize) -> Re
 
 pub(crate) fn nal_type(nal: &[u8]) -> Option<u8> {
     nal.first().map(|b| (b >> 1) & 0x3f)
+}
+
+/// The EBML header of a Matroska stream, as FFmpeg writes it.
+pub(crate) fn ebml_header() -> Vec<u8> {
+    let mut body = Vec::new();
+    // Version, read version, longest ID and longest size.
+    for (id, value) in [(0x4286, 1), (0x42F7, 1), (0x42F2, 4), (0x42F3, 8)] {
+        push_uint(&mut body, id, value);
+    }
+    ebml::push_element(&mut body, 0x4282, b"matroska");
+    push_uint(&mut body, 0x4287, 4);
+    push_uint(&mut body, 0x4285, 2);
+    let mut out = Vec::new();
+    ebml::push_element(&mut out, ebml::EBML, &body);
+    out
+}
+
+/// An unsigned integer element.
+pub(crate) fn push_uint(out: &mut Vec<u8>, id: u32, value: u64) {
+    let skip = (value.leading_zeros() as usize / 8).min(7);
+    ebml::push_element(out, id, &value.to_be_bytes()[skip..]);
+}
+
+/// The start of a live-written stream: EBML header, an unknown-size Segment,
+/// Info and one video TrackEntry made of `entry`.
+pub(crate) fn stream_start(scale: u64, entry: &[u8]) -> Vec<u8> {
+    let mut out = ebml_header();
+    ebml::push_id(&mut out, SEGMENT);
+    out.extend_from_slice(&[0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    let mut info = Vec::new();
+    push_uint(&mut info, TIMESTAMP_SCALE, scale);
+    // MuxingApp and WritingApp are mandatory.
+    ebml::push_element(&mut info, 0x4D80, b"FrameScale");
+    ebml::push_element(&mut info, 0x5741, b"FrameScale");
+    ebml::push_element(&mut out, INFO, &info);
+    let mut tracks = Vec::new();
+    ebml::push_element(&mut tracks, TRACK_ENTRY, entry);
+    ebml::push_element(&mut out, TRACKS, &tracks);
+    out
+}
+
+/// A Cluster holding one SimpleBlock of track 1, up to the block's data, which
+/// is `data_len` bytes long.
+pub(crate) fn cluster_start(
+    timestamp: u64,
+    relative: i16,
+    keyframe: bool,
+    data_len: u64,
+) -> Vec<u8> {
+    let mut block = vec![0x81];
+    block.extend_from_slice(&relative.to_be_bytes());
+    block.push(if keyframe { 0x80 } else { 0 });
+    let block_len = block.len() as u64 + data_len;
+    let mut head = Vec::new();
+    push_uint(&mut head, CLUSTER_TIMESTAMP, timestamp);
+    ebml::push_id(&mut head, SIMPLE_BLOCK);
+    ebml::push_size(&mut head, block_len);
+    head.extend_from_slice(&block);
+    let mut out = Vec::new();
+    ebml::push_id(&mut out, CLUSTER);
+    ebml::push_size(&mut out, head.len() as u64 + data_len);
+    out.extend_from_slice(&head);
+    out
 }

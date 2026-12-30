@@ -84,6 +84,41 @@ fn source(t: &Tools, dir: &Path) -> PathBuf {
 }
 
 fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::MediaInfo) {
+    let stages = vec![
+        StageConfig::Upscale {
+            model: reference(),
+            scale: 2,
+            denoise: None,
+        },
+        StageConfig::Interpolate {
+            model: reference(),
+            factor: 2,
+            scene_threshold: 10.0,
+        },
+    ];
+    let (plan, info, cuts) = lossless_plan(t, src, seg_dir, stages, None, "yuv420p");
+    assert_eq!(cuts, vec![48, 96]);
+    (plan, info)
+}
+
+fn reference() -> ModelRef {
+    ModelRef {
+        id: "reference".into(),
+        path: None,
+        native_scale: None,
+    }
+}
+
+/// A plan with lossless segments, so pixels can be compared exactly. Also the
+/// scene cuts it found.
+fn lossless_plan(
+    t: &Tools,
+    src: &Path,
+    seg_dir: &Path,
+    stages: Vec<StageConfig>,
+    trim: Option<Trim>,
+    pix_fmt: &str,
+) -> (RenderPlan, fs_types::MediaInfo, Vec<u64>) {
     let info = probe::probe(&t.ffprobe, src).expect("probe");
     let conform = rate::conform_rate(
         Some(info.video.r_frame_rate),
@@ -95,7 +130,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
         &fs_types::worker::HwDecode::None,
         conform,
         Some(10.0),
-        None,
+        trim.map(|t| (t.start_s, t.end_s - t.start_s)),
     );
     let out = Command::new(&t.ffmpeg)
         .args(a.as_slice())
@@ -109,28 +144,10 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
         .lines()
         .for_each(|l| p.feed_progress(l));
     let analysis = p.finish(conform);
-    assert_eq!(analysis.scene_cuts, vec![48, 96]);
-
-    let model = ModelRef {
-        id: "reference".into(),
-        path: None,
-        native_scale: None,
-    };
     let spec = JobSpec {
         input: src.to_string_lossy().into(),
         pipeline: PipelineSpec {
-            stages: vec![
-                StageConfig::Upscale {
-                    model: model.clone(),
-                    scale: 2,
-                    denoise: None,
-                },
-                StageConfig::Interpolate {
-                    model,
-                    factor: 2,
-                    scene_threshold: 10.0,
-                },
-            ],
+            stages,
             ..Default::default()
         },
         output: OutputSpec {
@@ -141,7 +158,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
             encoder: EncoderPreference::Auto,
         },
         device: None,
-        trim: None,
+        trim,
         crop: None,
     };
     let env = EncoderEnv {
@@ -165,11 +182,10 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
     })
     .expect("plan")
     .plan;
-    // Lossless segments so we can compare pixels exactly.
     planned.encode.encoder = "ffv1".into();
     planned.encode.args = vec![];
-    planned.encode.pix_fmt = "yuv420p".into();
-    (planned, info)
+    planned.encode.pix_fmt = pix_fmt.into();
+    (planned, info, analysis.scene_cuts)
 }
 
 #[derive(Default)]
@@ -462,4 +478,159 @@ fn mock_engine_runs_the_real_pipeline_like_the_reference() {
     );
     assert_eq!(lost.exit, exit::DEVICE_LOST, "{:?}", lost.errors);
     assert!(lost.committed.is_empty() || lost.committed.len() < r.committed.len());
+}
+
+/// The composed picture of frame `n` of `fel.mkv`: 10-bit Y, U and V of its
+/// 4×2 patches, from the formulas in the fixture's README.
+fn fel_clip(n: usize) -> [[f64; 8]; 3] {
+    let b = 40.0 * (n % 5) as f64;
+    let r = 32.0 * (n % 7) as f64 - 96.0;
+    let o = 12.0 * (n % 3) as f64;
+    let base = [
+        200.0,
+        300.0 + b,
+        400.0,
+        700.0,
+        600.0,
+        250.0 + b,
+        480.0,
+        850.0,
+    ];
+    let v = [512.0, 512.0, 512.0, 512.0, 450.0, 512.0, 560.0, 512.0];
+    let residual = |el: f64, step: f64| match el {
+        0.0 => 0.0,
+        _ => el.signum() * ((el.abs() - 0.5) * step + 4.0),
+    };
+    let curve = |y: f64| if y < 512.0 { y } else { 1.15 * y - 76.8 };
+    let el_y = [0.0, 0.0, r, 0.0, 0.0, r, 0.0, -100.0];
+    [
+        std::array::from_fn(|p| curve(base[p]) + o + residual(el_y[p], 0.502)),
+        [
+            512.0,
+            512.0,
+            512.0,
+            512.0,
+            600.0,
+            512.0,
+            512.0 + residual(60.0, 0.251),
+            440.0,
+        ],
+        std::array::from_fn(|p| {
+            let el = if p == 7 { -60.0 } else { 0.0 };
+            v[p] + 0.1 * base[p] - 51.2 + residual(el, 0.251)
+        }),
+    ]
+}
+
+/// Checks the middle of every patch in a 512×288 render of `fel.mkv` from
+/// frame `first` on; returns the number of frames.
+fn assert_fel_clip(t: &Tools, file: &Path, first: usize) -> usize {
+    let o = Command::new(&t.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(file)
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "pipe:1"])
+        .output()
+        .expect("decode");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (w, h) = (512, 288);
+    let frames = o.stdout.chunks_exact(w * h * 3);
+    let count = frames.len();
+    for (i, frame) in frames.enumerate() {
+        let want = fel_clip(first + i);
+        let mut plane = 0;
+        for (c, want) in want.iter().enumerate() {
+            let (w, h) = if c == 0 { (w, h) } else { (w / 2, h / 2) };
+            for (p, want) in want.iter().enumerate() {
+                let (x, y) = ((p % 4 * 2 + 1) * w / 8, (p / 4 * 2 + 1) * h / 4);
+                let at = plane + (y * w + x) * 2;
+                let got = f64::from(u16::from_le_bytes([frame[at], frame[at + 1]]));
+                assert!(
+                    (got - want).abs() <= 1.6,
+                    "frame {i}, plane {c}, patch {p}: {got} instead of {want}"
+                );
+            }
+            plane += w * h * 2;
+        }
+    }
+    count
+}
+
+#[test]
+fn the_enhancement_layer_is_merged_into_the_picture() {
+    let Some(t) = tools() else {
+        return eprintln!("skip: FS_FFMPEG/FS_FFPROBE unset");
+    };
+    let dir = tmp("fel");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fs-dovi/tests/fixtures/fel.mkv");
+    let begin = || StartPoint {
+        segment: 0,
+        first_frame: 0,
+        expected_hash: None,
+    };
+    let render = |src: &Path, name: &str, trim: Option<Trim>, start: StartPoint, stop: bool| {
+        let seg_dir = dir.join(name);
+        let stages = vec![StageConfig::Upscale {
+            model: reference(),
+            scale: 2,
+            denoise: None,
+        }];
+        let (mut plan, info, _) = lossless_plan(&t, src, &seg_dir, stages, trim, "yuv420p10le");
+        assert!(info.video.dovi.is_some_and(|d| d.profile == 7 && d.fel));
+        assert!(plan.decode.enhancement);
+        plan.segment_frames = 30;
+        let log = run_worker(&plan, start, stop);
+        assert!(log.errors.is_empty(), "{:?}", log.errors);
+        assert!(log.warnings.is_empty(), "{:?}", log.warnings);
+        (log, seg_dir)
+    };
+    let join = |segs: &[SegmentInfo], seg_dir: &Path, name: &str| {
+        let out = dir.join(name);
+        concat(&t, seg_dir, segs, &out);
+        out
+    };
+
+    let (all, seg_dir) = render(&src, "all", None, begin(), false);
+    assert_eq!((all.exit, all.finished), (exit::OK, Some((72, 72))));
+    let whole = join(&all.committed, &seg_dir, "all.mkv");
+    assert_eq!(assert_fel_clip(&t, &whole, 0), 72);
+
+    // A trim from between two keyframes: the layers and the metadata line up.
+    // 1.49 s is between frames 35 and 36.
+    let trim = Trim {
+        start_s: 1.49,
+        end_s: 2.33,
+    };
+    let (cut, seg_dir) = render(&src, "cut", Some(trim), begin(), false);
+    assert_eq!(cut.exit, exit::OK);
+    let (frames, _) = cut.finished.expect("finished");
+    assert!((20..=21).contains(&frames), "{frames} frames");
+    let cut = join(&cut.committed, &seg_dir, "cut.mkv");
+    assert_eq!(assert_fel_clip(&t, &cut, 36) as u64, frames);
+
+    // Copied out from 0.3 s: the MP4's edit list hides the first eight frames,
+    // which start before zero.
+    let copied = dir.join("copied.mp4");
+    let [from, to] = [&src, &copied].map(|p| p.to_str().expect("path"));
+    let args = ["-ss", "0.3", "-i", from, "-map", "0:v", "-c", "copy"];
+    ff(&t, &[&args[..], &["-strict", "unofficial", to]].concat());
+    let (hidden, seg_dir) = render(&copied, "copied", None, begin(), false);
+    assert_eq!((hidden.exit, hidden.finished), (exit::OK, Some((64, 64))));
+    let hidden = join(&hidden.committed, &seg_dir, "copied.mkv");
+    assert_eq!(assert_fel_clip(&t, &hidden, 8), 64);
+
+    // Stopped after the first segment and resumed: the same picture.
+    let (half, seg_dir) = render(&src, "resumed", None, begin(), true);
+    assert_eq!(half.exit, exit::STOPPED);
+    let resume = StartPoint {
+        segment: 1,
+        first_frame: 30,
+        expected_hash: half.committed[0].next_hash,
+    };
+    let (rest, _) = render(&src, "resumed", None, resume, false);
+    assert_eq!(rest.exit, exit::OK);
+    let mut segs = half.committed;
+    segs.extend(rest.committed);
+    let resumed = join(&segs, &seg_dir, "resumed.mkv");
+    assert_eq!(framemd5(&t, &resumed), framemd5(&t, &whole));
+    let _ = std::fs::remove_dir_all(dir);
 }

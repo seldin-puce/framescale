@@ -240,6 +240,11 @@ pub struct DoviInfo {
     pub bl_present: bool,
     /// What the base layer is compatible with: 1 HDR10, 2 SDR, 4 HLG.
     pub bl_compat_id: u8,
+    /// Profile 7 with a full enhancement layer (FEL): the base layer alone
+    /// lacks some of the picture's detail and brightness. A minimal layer
+    /// (MEL) adds nothing.
+    #[serde(default)]
+    pub fel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

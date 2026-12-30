@@ -6,22 +6,36 @@
 //! them to the encoded Matroska file together with the DOVI configuration
 //! record.
 //!
+//! A profile 7 FEL source can instead be merged into one 12-bit picture before
+//! it is processed: [`read_layer_info`] tells whether there is anything to
+//! merge, [`split_layers`] takes the enhancement layer and the RPUs out of the
+//! source, and [`merge_layers`] adds them to the decoded base layer
+//! ([`Composer`] does that for one frame).
+//!
 //! [`add_hdr10`] adds the HDR10 static metadata (mastering display and light
 //! levels) that hardware HEVC and AV1 encoders leave out.
 #![forbid(unsafe_code)]
 
+mod compose;
 mod config;
 mod ebml;
 mod hdr10;
 mod inject;
+mod layers;
 mod mkv;
+mod rawvideo;
 mod rewrite;
 mod rpu;
 mod source;
 
+pub use compose::{Composer, PictureSize};
 pub use config::{DoviConfig, dv_level};
 pub use hdr10::{Hdr10, Hdr10Stats, LightLevel, Mastering, add_hdr10};
 pub use inject::{InjectStats, inject};
+pub use layers::{
+    LayerInfo, MasterLight, MergeEnd, Merged, SourceUnit, merge_layers, read_layer_info,
+    split_layers,
+};
 pub use rpu::{Conversion, Crop, Geometry, has_active_area, prepare_rpus};
 pub use source::{SourceFrame, SourceRpus, read_source_rpus};
 

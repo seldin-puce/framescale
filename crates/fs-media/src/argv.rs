@@ -188,6 +188,11 @@ fn stabilize_transform(s: &StabilizePlan) -> String {
 fn plan_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
     a.args(hwaccel_args(&plan.hw));
     seek_input(a, plan, start_frame);
+    limit_frames(a, plan, start_frame);
+}
+
+/// Stops at the end of the trim, for a run from conformed frame `start_frame`.
+fn limit_frames(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
     if let Some(limit) = plan.frame_limit {
         a.args([
             "-frames:v",
@@ -221,6 +226,12 @@ pub fn first_frame_probe(plan: &DecodePlan) -> Argv {
 pub fn decode(plan: &DecodePlan, start_frame: u64) -> Argv {
     let mut a = base("warning");
     plan_input(&mut a, plan, start_frame);
+    rgb_output(&mut a, plan);
+    a
+}
+
+/// Conformed raw RGB frames on stdout.
+fn rgb_output(a: &mut Argv, plan: &DecodePlan) {
     a.args(["-vf", &decode_filter(plan)]);
     a.args([
         "-f",
@@ -229,6 +240,81 @@ pub fn decode(plan: &DecodePlan, start_frame: u64) -> Argv {
         plan.frame_format.pix_fmt(),
         "pipe:1",
     ]);
+}
+
+/// What replaces [`decode`] when the source's Dolby Vision enhancement layer
+/// is merged into its picture (`DecodePlan::enhancement`). The worker takes
+/// the layer and the metadata out of `copy`'s packets, and connects the
+/// commands with pipes: `copy` → `enhancement`, then `base` + `enhancement` →
+/// `convert`, which gives the same frames as [`decode`], from the full picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayeredDecode {
+    /// Source → base-layer frames, 10-bit 4:2:0 in Matroska.
+    pub base: Argv,
+    /// Source → the same packets, untouched, in Matroska.
+    pub copy: Argv,
+    /// Enhancement layer on stdin → its frames, like `base`.
+    pub enhancement: Argv,
+    /// Merged frames in Matroska on stdin → conformed raw RGB.
+    pub convert: Argv,
+}
+
+/// See [`LayeredDecode`]. `start_frame` is as for [`decode`].
+pub fn decode_layers(plan: &DecodePlan, start_frame: u64) -> LayeredDecode {
+    let mut base_layer = base("warning");
+    base_layer.args(hwaccel_args(&plan.hw));
+    base_layer.arg("-copyts");
+    seek_input(&mut base_layer, plan, start_frame);
+    raw_frames_output(&mut base_layer);
+
+    let mut copy = base("error");
+    copy.arg("-copyts");
+    seek_input(&mut copy, plan, start_frame);
+    copy.args(["-c:v", "copy"]);
+    source_times_output(&mut copy);
+
+    let mut enhancement = base("error");
+    enhancement.args(["-copyts", "-f", "matroska", "-i", "pipe:0", "-map", "0:0"]);
+    raw_frames_output(&mut enhancement);
+
+    let mut convert = base("warning");
+    convert.args(["-f", "matroska", "-i", "pipe:0", "-map", "0:0"]);
+    limit_frames(&mut convert, plan, start_frame);
+    // Three more processes hold frames already: don't also queue 8 large ones.
+    convert.args(["-thread_queue_size", "1"]);
+    rgb_output(&mut convert, plan);
+    LayeredDecode {
+        base: base_layer,
+        copy,
+        enhancement,
+        convert,
+    }
+}
+
+/// Every decoded frame, as is, with the time of its packet: FFmpeg would
+/// otherwise round video times to whole frames.
+fn raw_frames_output(a: &mut Argv) {
+    a.args(["-fps_mode", "passthrough", "-enc_time_base", "demux"]);
+    a.args(["-vf", "format=yuv420p10le", "-c:v", "rawvideo"]);
+    // Matroska has no name for raw 10-bit frames; the reader knows the format.
+    a.args(["-allow_raw_vfw", "1"]);
+    source_times_output(a);
+}
+
+/// Matroska on stdout with the source's own times (needs `-copyts`). By
+/// default FFmpeg moves negative ones, such as an MP4 edit list's hidden
+/// packets, to zero: packets and decoded frames would no longer line up.
+fn source_times_output(a: &mut Argv) {
+    a.args(["-avoid_negative_ts", "disabled", "-f", "matroska", "pipe:1"]);
+}
+
+/// The first `packets` packets of the video, untouched, in Matroska.
+pub fn first_packets(input: &Path, stream_index: u32, packets: u32) -> Argv {
+    let mut a = base("error");
+    a.arg("-i").arg(input);
+    a.args(["-map", &format!("0:{stream_index}"), "-c:v", "copy"]);
+    a.args(["-frames:v", &packets.to_string()]);
+    a.args(["-f", "matroska", "pipe:1"]);
     a
 }
 
@@ -561,7 +647,45 @@ mod tests {
             frame_limit: None,
             crop: None,
             stabilize: None,
+            enhancement: false,
         }
+    }
+
+    #[test]
+    fn layers_share_the_seek_and_only_the_last_step_filters() {
+        let mut p = dplan();
+        p.trim_start_s = 10.0;
+        p.frame_limit = Some(240);
+        let l = decode_layers(&p, 96);
+        // Both readers of the source start at the same packet, on its clock.
+        let seek = decode(&p, 96).value_of("-ss");
+        assert!(seek.is_some());
+        for a in [&l.base, &l.copy] {
+            assert_eq!(a.value_of("-ss"), seek);
+            assert_eq!(a.value_of("-i").as_deref(), Some(p.input.as_str()));
+        }
+        for a in [&l.base, &l.copy, &l.enhancement] {
+            assert!(a.contains("-copyts"));
+            assert_eq!(
+                a.value_of("-avoid_negative_ts").as_deref(),
+                Some("disabled")
+            );
+            assert_eq!(a.value_of("-frames:v"), None);
+        }
+        for a in [&l.base, &l.enhancement] {
+            assert_eq!(a.value_of("-vf").as_deref(), Some("format=yuv420p10le"));
+            assert_eq!(a.value_of("-enc_time_base").as_deref(), Some("demux"));
+        }
+        // Only the base layer is worth decoding on the GPU.
+        assert_eq!(l.base.value_of("-hwaccel").as_deref(), Some("cuda"));
+        for a in [&l.copy, &l.enhancement, &l.convert] {
+            assert!(!a.contains("-hwaccel"));
+        }
+        // The conform, crop and RGB steps, and the end of the trim, as in `decode`.
+        for flag in ["-vf", "-frames:v", "-pix_fmt"] {
+            assert_eq!(l.convert.value_of(flag), decode(&p, 96).value_of(flag));
+        }
+        assert_eq!(l.convert.value_of("-ss"), None);
     }
 
     #[test]

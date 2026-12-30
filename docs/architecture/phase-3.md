@@ -170,6 +170,16 @@ than the 9070 XT, which the default ranking correctly avoids.
   get raw frames without it, so `fs-dovi::add_hdr10` writes it into every
   keyframe of the encoded video before the mux (prefix SEI / metadata OBUs).
   Only ProRes stays tags-only (warned in the UI).
+- Dolby Vision profile 7 **FEL**: the 1080p enhancement layer holds detail and
+  brightness that the base layer lacks, so it is merged into the picture before
+  the engine (`DecodePlan.enhancement`). The worker then runs four FFmpeg
+  processes instead of one (`argv::decode_layers`): the base layer's decoder, a
+  packet copy, the enhancement layer's decoder, and the usual conform/RGB step.
+  In between, `fs-dovi` takes the layer and the RPUs out of the copy
+  (`split_layers`) and composes 12-bit frames (`merge_layers`, matched by
+  time), bit-exact with felbaker. The output's HDR10 values come from the RPUs
+  (`probe::probe_layers`): the base layer is often mastered darker. Analysis,
+  stabilization and the source viewer still use the base layer.
 - macOS: battery state and GPU temperature (IOKit) not yet wired; Linux/Windows are.
 - One unexplained `fs-core` job-test failure (worker exited "usage" with no
   message) in ~30 runs; not reproduced since. Failure messages now carry the

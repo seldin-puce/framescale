@@ -15,7 +15,8 @@ use crate::telemetry::{BackendKind, EngineStats};
 /// 2: `Progress.engine`, `EnginePlan.backend`.
 /// 3: trim, crop and stabilization in `DecodePlan`, `EnginePlan.frame_ratio`,
 /// encoder-side resizing to `EncodePlan`'s size.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 4: `DecodePlan.enhancement`.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Worker process exit codes. The supervisor maps them to recovery actions.
 pub mod exit {
@@ -112,6 +113,9 @@ pub struct DecodePlan {
     pub crop: Option<Crop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stabilize: Option<StabilizePlan>,
+    /// Merge the Dolby Vision enhancement layer into the picture first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enhancement: bool,
 }
 
 fn is_zero(v: &f64) -> bool {

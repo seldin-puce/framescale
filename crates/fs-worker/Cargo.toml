@@ -25,6 +25,7 @@ backend-apple = ["fs-engine/backend-apple"]
 
 [dependencies]
 fs-types          = { workspace = true }
+fs-dovi           = { workspace = true }
 fs-engine         = { workspace = true }
 fs-media          = { workspace = true }
 fs-proc           = { workspace = true }

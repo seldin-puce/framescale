@@ -23,7 +23,7 @@ use fs_types::{
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::dovi::DoviStep;
+use crate::dovi::{DoviStep, probe_source};
 use crate::hdr10::{Hdr10Step, hdr10_meta};
 use crate::janitor::lock_dir;
 use crate::recovery::{Action, RecoveryPolicy, WorkerExit};
@@ -279,7 +279,17 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
         Some(p) => p,
         None => {
             ctx.state(JobState::Analyzing, None);
-            let info = probe_async(&ctx.svc.ffprobe, Path::new(&spec.input)).await?;
+            let (info, problem) =
+                probe_source(&ctx.svc.ffmpeg, &ctx.svc.ffprobe, Path::new(&spec.input)).await?;
+            if let Some(why) = problem {
+                ctx.warn(
+                    WarningCode::DynamicHdrStripped,
+                    format!(
+                        "The Dolby Vision enhancement layer can't be used: {why}. \
+                         The picture is the base layer's"
+                    ),
+                );
+            }
             let conform = rate::conform_rate(
                 Some(info.video.r_frame_rate),
                 Some(info.video.avg_frame_rate),

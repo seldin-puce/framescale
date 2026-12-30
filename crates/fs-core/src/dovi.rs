@@ -1,5 +1,6 @@
-//! Step 4b: read the source's Dolby Vision RPUs and write them into the
-//! rendered video. Blocking; a failure only costs the Dolby Vision.
+//! Dolby Vision sources. Before planning: the enhancement layer's probe.
+//! Step 4b: read the source's RPUs and write them into the rendered video.
+//! Blocking; a failure only costs the Dolby Vision.
 
 use std::fs::File;
 use std::io::{BufWriter, Read};
@@ -15,6 +16,28 @@ use fs_types::MediaInfo;
 use fs_types::worker::{DecodePlan, RenderPlan};
 
 use crate::runner::Services;
+
+/// Probes a source that is to be rendered. If it has a full enhancement layer
+/// that can't be merged into its picture, the second value says why.
+pub(crate) async fn probe_source(
+    ffmpeg: &Path,
+    ffprobe: &Path,
+    input: &Path,
+) -> Result<(MediaInfo, Option<String>), String> {
+    let (ffmpeg, ffprobe) = (ffmpeg.to_path_buf(), ffprobe.to_path_buf());
+    let input = input.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut info = probe::probe(&ffprobe, &input).map_err(|e| e.to_string())?;
+        let problem = if plan::merges_enhancement_layer(&info) {
+            probe::probe_layers(&ffmpeg, &mut info).err()
+        } else {
+            None
+        };
+        Ok((info, problem))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 /// Cancels a running [`DoviStep`] from outside.
 #[derive(Debug, Clone, Default)]

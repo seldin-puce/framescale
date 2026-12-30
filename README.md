@@ -90,6 +90,9 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 - Dolby Vision profile 8 (8.1, 8.2, 8.4) is kept, and profile 7 is converted to
   8.1, with HEVC output in MP4 or MKV; not with frame interpolation or slow
   motion. Profile 5 isn't supported.
+- The full enhancement layer (FEL) of profile 7 UHD Blu-ray rips is merged into
+  the picture before the AI models see it, so its extra detail and brightness
+  end up in the result, whatever the output format.
 - Audio, subtitles, chapters and metadata are carried over. Audio is copied
   bit-exact whenever the container accepts it.
 - Existing files are never overwritten.
@@ -430,4 +433,8 @@ FrameScale AI stands on the work of these projects:
 [CodeFormer](https://github.com/sczhou/CodeFormer) ·
 [YuNet / OpenCV Zoo](https://github.com/opencv/opencv_zoo).
 Thanks also to nihui's `*-ncnn-vulkan` ports, TNTwise's RIFE conversions, and
-FeiGeChuanShu's CodeFormer conversion for ncnn.
+FeiGeChuanShu's CodeFormer conversion for ncnn. Dolby Vision support builds on
+quietvoid's [dolby_vision](https://github.com/quietvoid/dovi_tool) library, and
+merging the FEL is ported from Chire's
+[felbaker](https://github.com/bbeny123/felbaker), which derives from
+[DoViBaker](https://github.com/erazortt/DoViBaker) by erazortt.

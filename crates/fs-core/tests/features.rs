@@ -337,6 +337,20 @@ fn upscale_x2_hevc(src: &Path, out: &Path, container: Container) -> JobSpec {
 
 /// `out` shows source frames `k0..k0 + count` with their metadata.
 fn assert_dolby_vision(r: &Rig, info: &MediaInfo, out: &Path, k0: usize, count: usize) {
+    assert_rpus(r, info, out, &dv_fixture(), Conversion::Keep, k0, count);
+}
+
+/// Like [`assert_dolby_vision`], for frames of `src` whose metadata goes
+/// through `conversion`.
+fn assert_rpus(
+    r: &Rig,
+    info: &MediaInfo,
+    out: &Path,
+    src: &Path,
+    conversion: Conversion,
+    k0: usize,
+    count: usize,
+) {
     let dv = info.video.dovi.expect("DOVI record");
     assert_eq!((dv.profile, dv.bl_compat_id), (8, 1));
     assert_eq!(dv.level, fs_dovi::dv_level(512, 288, 24000, 1001));
@@ -348,14 +362,8 @@ fn assert_dolby_vision(r: &Rig, info: &MediaInfo, out: &Path, k0: usize, count: 
         out_w: 512,
         out_h: 288,
     };
-    let want = fs_dovi::prepare_rpus(
-        &rpus(r, &dv_fixture()),
-        k0,
-        count,
-        Conversion::Keep,
-        &geometry,
-    )
-    .expect("prepare");
+    let want =
+        fs_dovi::prepare_rpus(&rpus(r, src), k0, count, conversion, &geometry).expect("prepare");
     let got: Vec<_> = rpus(r, out)
         .frames
         .into_iter()
@@ -459,5 +467,108 @@ async fn dolby_vision_is_carried_over() {
                 && w.1.starts_with("Couldn't keep Dolby Vision")),
         "{warnings:?}"
     );
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+/// Mean 10-bit luma of the first and third of the clip's 4×2 patches, per
+/// frame. The base layer never changes there: the metadata's curves change
+/// both from frame to frame, the enhancement layer changes the third one.
+fn patches(r: &Rig, file: &Path) -> Vec<[f64; 2]> {
+    let o = Command::new(&r.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(file)
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "pipe:1"])
+        .output()
+        .expect("decode");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (w, h) = (512, 288);
+    let mean = |frame: &[u8], cx: usize, cy: usize| {
+        let mut sum = 0;
+        for y in cy - 16..cy + 16 {
+            for x in cx - 16..cx + 16 {
+                let at = (y * w + x) * 2;
+                sum += u32::from(u16::from_le_bytes([frame[at], frame[at + 1]]));
+            }
+        }
+        f64::from(sum) / 1024.0
+    };
+    o.stdout
+        .chunks_exact(w * h * 3)
+        .map(|f| [mean(f, w / 8, h / 4), mean(f, w * 5 / 8, h / 4)])
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_enhancement_layer_ends_up_in_the_picture() {
+    let Some(r) = rig("fel") else { return };
+    // See its README for what it shows.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fs-dovi/tests/fixtures/fel.mkv");
+    let picture = |n: usize| {
+        let lift = 12.0 * (n % 3) as f64;
+        let residual = match 32.0 * (n % 7) as f64 - 96.0 {
+            0.0 => 0.0,
+            el => el.signum() * ((el.abs() - 0.5) * 0.502 + 4.0),
+        };
+        [200.0 + lift, 400.0 + lift + residual]
+    };
+    // 1.49 s is between frames 35 and 36.
+    let trimmed = Trim {
+        start_s: 1.49,
+        end_s: 2.33,
+    };
+    for (codec, trim, k0, frames) in [
+        (VideoCodec::Hevc10, None, 0, 72..=72),
+        (VideoCodec::Hevc10, Some(trimmed), 36, 20..=21),
+        (VideoCodec::Av1, None, 0, 72..=72),
+    ] {
+        let out = r.dir.join("fel.mkv");
+        let mut s = upscale_x2_hevc(&src, &out, Container::Mkv);
+        s.output.codec = codec;
+        s.trim = trim;
+        let (info, warnings) = render_with_warnings(&r, s).await;
+        let got = patches(&r, &out);
+        let count = got.len();
+        assert!(frames.contains(&count), "{codec:?}: {count} frames");
+        // The model shifts flat areas a little, so only the changes count.
+        for (i, frame) in got.iter().enumerate() {
+            for p in 0..2 {
+                let change = frame[p] - got[0][p];
+                let want = picture(k0 + i)[p] - picture(k0)[p];
+                assert!(
+                    (change - want).abs() < 6.0,
+                    "{codec:?}, frame {i}, patch {p}: {change} instead of {want}"
+                );
+            }
+        }
+
+        // The HDR10 values are the merged picture's, not the base layer's.
+        let color = &info.video.color;
+        let mastering = color.mastering.expect("mastering display");
+        assert_eq!(mastering.max_luminance, 40_000_000);
+        let light = color.content_light.expect("light levels");
+        assert_eq!((light.max_cll, light.max_fall), (3200, 640));
+
+        let lost: Vec<_> = warnings
+            .iter()
+            .filter(|w| {
+                matches!(
+                    w.0,
+                    WarningCode::DynamicHdrStripped
+                        | WarningCode::HdrStaticMetadataTagsOnly
+                        | WarningCode::CorruptPackets
+                )
+            })
+            .collect();
+        if codec == VideoCodec::Hevc10 {
+            assert_rpus(&r, &info, &out, &src, Conversion::To81, k0, count);
+            assert!(lost.is_empty(), "{lost:?}");
+        } else {
+            assert!(info.video.dovi.is_none());
+            assert!(
+                matches!(&lost[..], [(WarningCode::DynamicHdrStripped, _)]),
+                "{lost:?}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&r.dir);
 }

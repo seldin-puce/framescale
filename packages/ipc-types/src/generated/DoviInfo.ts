@@ -7,4 +7,10 @@ export type DoviInfo = { profile: number, level: number, rpuPresent: boolean, el
 /**
  * What the base layer is compatible with: 1 HDR10, 2 SDR, 4 HLG.
  */
-blCompatId: number, };
+blCompatId: number, 
+/**
+ * Profile 7 with a full enhancement layer (FEL): the base layer alone
+ * lacks some of the picture's detail and brightness. A minimal layer
+ * (MEL) adds nothing.
+ */
+fel: boolean, };

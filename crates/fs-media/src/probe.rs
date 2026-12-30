@@ -7,14 +7,16 @@
 //!    not in the stream headers.
 
 use std::path::Path;
+use std::process::Stdio;
 
+use fs_dovi::MasterLight;
 use fs_types::media::{
-    AudioStream, ContentLightLevel, DoviInfo, FieldOrder, MasteringDisplay, MediaInfo, Rational,
-    SubtitleStream, VideoStream,
+    AudioStream, ColorProfile, ContentLightLevel, DoviInfo, FieldOrder, MasteringDisplay,
+    MediaInfo, Rational, SubtitleStream, VideoStream,
 };
 use serde_json::Value;
 
-use crate::argv::Argv;
+use crate::argv::{self, Argv};
 use crate::color::{self, RawColorTags};
 
 #[derive(Debug, thiserror::Error)]
@@ -37,15 +39,21 @@ pub fn streams_argv(input: &Path) -> Argv {
     a
 }
 
-pub fn frame_side_data_argv(input: &Path, stream_index: u32) -> Argv {
+/// The metadata of the frames, or only the `keyframes`, in ffprobe's
+/// `intervals`.
+pub fn frame_side_data_argv(
+    input: &Path,
+    stream_index: u32,
+    intervals: &str,
+    keyframes: bool,
+) -> Argv {
     let mut a = Argv::new();
     a.args(["-v", "error", "-print_format", "json"]);
-    a.args([
-        "-select_streams",
-        &stream_index.to_string(),
-        "-read_intervals",
-        "%+#1",
-    ]);
+    a.args(["-select_streams", &stream_index.to_string()]);
+    if keyframes {
+        a.args(["-skip_frame", "nokey"]);
+    }
+    a.args(["-read_intervals", intervals]);
     a.args(["-show_frames", "-show_entries", "frame=side_data_list"]);
     a.arg(input);
     a
@@ -63,9 +71,26 @@ pub fn probe(ffprobe: &Path, input: &Path) -> Result<MediaInfo, ProbeError> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let mut info = parse_streams(&run(streams_argv(input))?, &input.to_string_lossy())?;
-    if info.video.color.is_hdr() {
-        let json = run(frame_side_data_argv(input, info.video.index))?;
-        apply_frame_side_data(&mut info.video, &json)?;
+    let video = &mut info.video;
+    if video.color.is_hdr() {
+        let index = video.index;
+        let frames = |intervals: &str, keyframes| {
+            run(frame_side_data_argv(input, index, intervals, keyframes))
+        };
+        // An edit list can hide the frames of the first packets.
+        if !apply_frame_side_data(video, &frames("%+#1", false)?)? {
+            apply_frame_side_data(video, &frames("%+#120", true)?)?;
+        }
+        // The first frame's enhancement layer can be empty in a full one, too:
+        // look at a few others.
+        if let Some(dovi) = &mut video.dovi
+            && (dovi.profile == 7 && dovi.el_present && !dovi.fel)
+        {
+            let spread = [0.1, 0.3, 0.5, 0.7, 0.9]
+                .map(|part| format!("{:.3}%+#1", part * info.duration_s))
+                .join(",");
+            dovi.fel = any_residual(&frames(&spread, false)?)?;
+        }
     }
     Ok(info)
 }
@@ -239,7 +264,102 @@ fn parse_dovi(d: &Value) -> Option<DoviInfo> {
         el_present: flag("el_present_flag"),
         bl_present: flag("bl_present_flag"),
         bl_compat_id: num(d, "dv_bl_signal_compatibility_id").unwrap_or(0),
+        // Only the frames' own metadata tells (see `apply_frame_side_data`).
+        fel: false,
     })
+}
+
+/// Whether a frame's Dolby Vision metadata adds a picture from the enhancement
+/// layer. A minimal layer's values make every residual zero.
+fn adds_residual(metadata: &Value) -> Option<bool> {
+    if num::<u8>(metadata, "disable_residual_flag")? != 0 {
+        return Some(false);
+    }
+    let one = 1u64.checked_shl(num(metadata, "coef_log2_denom")?)?;
+    let is = |c: &Value, k: &str, n: u64| num::<u64>(c, k).map(|v| v == n);
+    metadata
+        .get("components")?
+        .as_array()?
+        .iter()
+        .map(|c| {
+            Some(
+                !(is(c, "nlq_offset", 0)?
+                    && is(c, "vdr_in_max", one)?
+                    && is(c, "linear_deadzone_slope", 0)?
+                    && is(c, "linear_deadzone_threshold", 0)?),
+            )
+        })
+        .try_fold(false, |any, adds| Some(any | adds?))
+}
+
+/// Whether any of the frames has metadata that [`adds_residual`].
+fn any_residual(json: &str) -> Result<bool, ProbeError> {
+    let root: Value = serde_json::from_str(json)?;
+    let frames = root.get("frames").and_then(Value::as_array);
+    Ok(frames
+        .into_iter()
+        .flatten()
+        .flat_map(side_data)
+        .any(|d| adds_residual(d) == Some(true)))
+}
+
+/// Packets [`probe_layers`] reads: enough to get past a damaged first frame.
+const LAYER_PROBE_PACKETS: u32 = 8;
+
+/// Completes the probe of a source whose enhancement layer is to be merged
+/// (`plan::merges_enhancement_layer`), from its first packets: the HDR10
+/// values become those of the merged picture. If the layers can't be merged
+/// after all, the source counts as one without a full layer, and the error
+/// says why.
+pub fn probe_layers(ffmpeg: &Path, info: &mut MediaInfo) -> Result<(), String> {
+    let argv = argv::first_packets(Path::new(&info.path), info.video.index, LAYER_PROBE_PACKETS);
+    let layers = fs_proc::command(ffmpeg)
+        .args(argv.as_slice())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run ffmpeg: {e}"))
+        .and_then(|out| fs_dovi::read_layer_info(out.stdout.as_slice()).map_err(|e| e.to_string()))
+        .and_then(|layers| match layers.mergeable {
+            true => Ok(layers),
+            false => Err("the video stream doesn't hold it in a form that can be read".into()),
+        });
+    match layers {
+        Ok(layers) => {
+            if let Some(master) = &layers.master {
+                apply_master(&mut info.video.color, master);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(dovi) = &mut info.video.dovi {
+                dovi.fel = false;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The HDR10 values of the merged picture. The source's own describe its base
+/// layer, which is often mastered for a darker display.
+fn apply_master(color: &mut ColorProfile, master: &MasterLight) {
+    let brighter = color
+        .mastering
+        .is_some_and(|m| master.max_luminance > m.max_luminance);
+    if let Some(m) = &mut color.mastering {
+        m.max_luminance = master.max_luminance;
+        m.min_luminance = master.min_luminance;
+    }
+    match master.light {
+        Some(l) => {
+            color.content_light = Some(ContentLightLevel {
+                max_cll: l.max_cll.into(),
+                max_fall: l.max_fall.into(),
+            });
+        }
+        // Unknown is better than the base layer's, which is too low.
+        None if brighter => color.content_light = None,
+        None => {}
+    }
 }
 
 /// The first frame's time in `showinfo`'s log (see `argv::first_frame_probe`).
@@ -301,15 +421,16 @@ fn scaled(d: &Value, k: &str, unit: f64) -> Option<u32> {
     Some((x * unit).round() as u32)
 }
 
-/// Parse probe 2: mastering display, content light, HDR10+, DV RPU.
-pub fn apply_frame_side_data(video: &mut VideoStream, json: &str) -> Result<(), ProbeError> {
+/// Parse probe 2: mastering display, content light, HDR10+, DV RPU. `false`
+/// if it holds no frame.
+pub fn apply_frame_side_data(video: &mut VideoStream, json: &str) -> Result<bool, ProbeError> {
     let root: Value = serde_json::from_str(json)?;
     let Some(frame) = root
         .get("frames")
         .and_then(Value::as_array)
         .and_then(|f| f.first())
     else {
-        return Ok(());
+        return Ok(false);
     };
     for d in side_data(frame) {
         match s(d, "side_data_type").unwrap_or_default() {
@@ -345,11 +466,19 @@ pub fn apply_frame_side_data(video: &mut VideoStream, json: &str) -> Result<(), 
                 });
             }
             t if t.starts_with("HDR Dynamic Metadata SMPTE2094-40") => video.hdr10_plus = true,
-            t if t.starts_with("Dolby Vision") => video.dolby_vision = true,
+            t if t.starts_with("Dolby Vision") => {
+                video.dolby_vision = true;
+                if let Some(dovi) = &mut video.dovi
+                    && dovi.profile == 7
+                    && adds_residual(d) == Some(true)
+                {
+                    dovi.fel = true;
+                }
+            }
             _ => {}
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -403,7 +532,9 @@ mod tests {
         assert!(info.subtitles[0].bitmap && info.subtitles[0].language.is_none());
         assert_eq!(info.chapters, 2);
 
-        apply_frame_side_data(&mut info.video, HDR_FRAME).expect("frame");
+        assert!(!apply_frame_side_data(&mut info.video, r#"{"frames": []}"#).expect("no frame"));
+        assert_eq!(info.video.color.mastering, None);
+        assert!(apply_frame_side_data(&mut info.video, HDR_FRAME).expect("frame"));
         let md = info.video.color.mastering.expect("mdcv");
         assert_eq!(md.red, [34000, 16000]);
         assert_eq!(md.white, [15635, 16450]);
@@ -433,6 +564,7 @@ mod tests {
                 el_present: true,
                 bl_present: true,
                 bl_compat_id: 6,
+                fel: false,
             })
         );
         // Stored data from before the field loads.
@@ -440,6 +572,110 @@ mod tests {
         old.as_object_mut().expect("object").remove("dovi");
         let back: VideoStream = serde_json::from_value(old).expect("load");
         assert_eq!(back.dovi, None);
+    }
+
+    #[test]
+    fn tells_a_full_enhancement_layer_from_a_minimal_one() {
+        let fel = |profile: u8, disabled: u8, last: &str| {
+            let mut video = parse_streams(
+                &format!(
+                    r#"{{"streams":[{{"index":0,"codec_type":"video","side_data_list":[
+                    {{"side_data_type":"DOVI configuration record","dv_profile":{profile},
+                      "rpu_present_flag":1,"el_present_flag":1,"bl_present_flag":1}}]}}]}}"#
+                ),
+                "/x.mkv",
+            )
+            .expect("streams")
+            .video;
+            let zero = r#"{"nlq_offset":0,"vdr_in_max":8388608,
+                "linear_deadzone_slope":0,"linear_deadzone_threshold":0}"#;
+            let frame = format!(
+                r#"{{"frames":[{{"side_data_list":[{{"side_data_type":"Dolby Vision RPU Data"}},
+                {{"side_data_type":"Dolby Vision Metadata","coef_log2_denom":23,
+                  "disable_residual_flag":{disabled},"components":[{zero},{zero},{last}]}}]}}]}}"#
+            );
+            apply_frame_side_data(&mut video, &frame).expect("frame");
+            assert!(video.dolby_vision);
+            video.dovi.expect("record").fel
+        };
+        let zero = r#"{"nlq_offset":0,"vdr_in_max":8388608,
+            "linear_deadzone_slope":0,"linear_deadzone_threshold":0}"#;
+        let some = r#"{"nlq_offset":300,"vdr_in_max":500000,
+            "linear_deadzone_slope":1000,"linear_deadzone_threshold":0}"#;
+        assert!(fel(7, 0, some));
+        assert!(!fel(7, 0, zero), "minimal layer");
+        assert!(!fel(7, 1, some), "residual switched off");
+        assert!(!fel(8, 0, some), "not profile 7");
+        // Metadata without the values (or with other names) says nothing.
+        assert!(!fel(7, 0, r#"{"pivots":"0 1023"}"#));
+
+        // Frames from further into the file.
+        let frame = |c: &str| {
+            format!(
+                r#"{{"side_data_list":[{{"side_data_type":"Dolby Vision Metadata",
+                "coef_log2_denom":23,"disable_residual_flag":0,"components":[{c},{c},{c}]}}]}}"#
+            )
+        };
+        let any = |list: &[&str]| {
+            let frames: Vec<_> = list.iter().map(|c| frame(c)).collect();
+            any_residual(&format!(r#"{{"frames":[{}]}}"#, frames.join(","))).expect("frames")
+        };
+        assert!(any(&[zero, zero, some]));
+        assert!(!any(&[zero, zero]));
+        assert!(!any(&[]));
+    }
+
+    #[test]
+    fn the_merged_picture_has_its_masters_light_levels() {
+        let display = |max: u32| MasteringDisplay {
+            red: [34000, 16000],
+            green: [13250, 34500],
+            blue: [7500, 3000],
+            white: [15635, 16450],
+            max_luminance: max,
+            min_luminance: 50,
+        };
+        let base = |max: Option<u32>| ColorProfile {
+            mastering: max.map(display),
+            content_light: Some(ContentLightLevel {
+                max_cll: 900,
+                max_fall: 300,
+            }),
+            ..color::resolve(&RawColorTags::default(), 3840, 2160, 10, false)
+        };
+        let master = |max: u32, light: Option<(u16, u16)>| MasterLight {
+            max_luminance: max,
+            min_luminance: 1,
+            light: light.map(|(max_cll, max_fall)| fs_dovi::LightLevel { max_cll, max_fall }),
+        };
+        let apply = |mut c: ColorProfile, m: MasterLight| {
+            apply_master(&mut c, &m);
+            (
+                c.mastering
+                    .map(|d| (d.max_luminance, d.min_luminance, d.red)),
+                c.content_light.map(|l| (l.max_cll, l.max_fall)),
+            )
+        };
+        let red = [34000, 16000];
+        let (nits_1000, nits_4000) = (10_000_000, 40_000_000);
+        assert_eq!(
+            apply(base(Some(nits_1000)), master(nits_4000, Some((3500, 700)))),
+            (Some((nits_4000, 1, red)), Some((3500, 700)))
+        );
+        // Without light levels of its own, the base layer's are too low.
+        assert_eq!(
+            apply(base(Some(nits_1000)), master(nits_4000, None)),
+            (Some((nits_4000, 1, red)), None)
+        );
+        assert_eq!(
+            apply(base(Some(nits_1000)), master(nits_1000, None)),
+            (Some((nits_1000, 1, red)), Some((900, 300)))
+        );
+        // No display to correct: its primaries aren't known.
+        assert_eq!(
+            apply(base(None), master(nits_4000, Some((3500, 700)))),
+            (None, Some((3500, 700)))
+        );
     }
 
     #[test]

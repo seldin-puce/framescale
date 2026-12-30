@@ -97,6 +97,7 @@ fn decode_plan(info: &MediaInfo, rate: Rational, fmt: FrameFormat) -> DecodePlan
         frame_limit: None,
         crop: None,
         stabilize: None,
+        enhancement: false,
     }
 }
 

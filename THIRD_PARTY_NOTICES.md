@@ -29,6 +29,8 @@ own licenses apply to those components. This file ships inside the application b
 | Tauri and its plugins | 2.x | Apache-2.0 OR MIT |
 | SQLite (via rusqlite, bundled) | — | Public Domain |
 | `rife.Warp` Vulkan shader (adapted, in fs-engine) | — | MIT, © 2020 nihui (rife-ncnn-vulkan) |
+| `dolby_vision` | 3.5.0 | MIT, © quietvoid (https://github.com/quietvoid/dovi_tool) |
+| Dolby Vision FEL composition (ported to Rust, in fs-dovi) | — | GPL-3.0-or-later, © 2026 Chire (https://github.com/bbeny123/felbaker), derived from DoViBaker by erazortt, GPL-3.0 (https://github.com/erazortt/DoViBaker) |
 
 ## Bundled AI models
 

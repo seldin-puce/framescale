@@ -61,11 +61,7 @@ pub async fn render(
     progress: &(dyn Fn(PreviewProgress) + Send + Sync),
 ) -> Result<PreviewResult, String> {
     let started = Instant::now();
-    let (fp, inp) = (tools.ffprobe.clone(), input.to_path_buf());
-    let info = tokio::task::spawn_blocking(move || probe::probe(&fp, &inp))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    let (info, _) = crate::dovi::probe_source(&tools.ffmpeg, &tools.ffprobe, input).await?;
     let conform = rate::conform_rate(
         Some(info.video.r_frame_rate),
         Some(info.video.avg_frame_rate),

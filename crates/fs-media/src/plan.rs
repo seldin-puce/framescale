@@ -300,6 +300,7 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
             frame_limit: trim_start_s.map(|_| total_frames),
             crop,
             stabilize,
+            enhancement: merges_enhancement_layer(i.info),
         },
         encode: EncodePlan {
             encoder: sel.encoder,
@@ -381,6 +382,20 @@ pub struct DoviPlan {
     pub fps_den: u32,
     /// The picture is turned at decode; active-area offsets can't follow.
     pub rotated: bool,
+}
+
+/// Whether the source's Dolby Vision enhancement layer is merged into its
+/// picture before anything else. Every output gets it, also without Dolby
+/// Vision: it is part of the source's picture that the base layer lacks.
+pub fn merges_enhancement_layer(info: &MediaInfo) -> bool {
+    let v = &info.video;
+    v.dovi.is_some_and(|d| {
+        d.profile == 7 && d.fel && d.rpu_present && d.el_present && d.bl_present
+    }) && v.pix_fmt.starts_with("yuv420p10")
+        && v.width.is_multiple_of(2)
+        && v.height.is_multiple_of(2)
+        // The layers would have to be turned before they are merged.
+        && v.rotation % 360 == 0
 }
 
 /// What the output looks like without the dynamic metadata.
@@ -971,6 +986,36 @@ mod tests {
         let mut converted = p81.clone();
         converted.video.r_frame_rate = Rational::new(30, 1);
         dropped(&converted, &hevc, "frame rate");
+    }
+
+    #[test]
+    fn a_full_enhancement_layer_is_merged_into_every_output() {
+        let fel = || {
+            let mut info = dv_info(7, 6);
+            let dovi = info.video.dovi.as_mut().expect("record");
+            dovi.el_present = true;
+            dovi.fel = true;
+            info
+        };
+        let merges = |info: &MediaInfo, codec: VideoCodec| {
+            let p = dv_compile(info, &dv_spec(codec, None, FrameRate::Multiply));
+            p.plan.decode.enhancement
+        };
+        // It is part of the picture, whether Dolby Vision is kept or not.
+        assert!(merges(&fel(), VideoCodec::Hevc10));
+        assert!(merges(&fel(), VideoCodec::Av1));
+
+        let not_with = |change: fn(&mut VideoStream, &mut DoviInfo)| {
+            let mut info = fel();
+            let mut dovi = info.video.dovi.expect("record");
+            change(&mut info.video, &mut dovi);
+            info.video.dovi = Some(dovi);
+            assert!(!merges(&info, VideoCodec::Hevc10));
+        };
+        not_with(|_, dovi| dovi.fel = false);
+        not_with(|_, dovi| dovi.el_present = false);
+        not_with(|video, _| video.pix_fmt = "yuv420p".into());
+        not_with(|video, _| video.rotation = 90);
     }
 
     #[test]
