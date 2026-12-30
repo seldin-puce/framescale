@@ -98,9 +98,12 @@ pub struct DecodePlan {
     pub height: u32,
     pub frame_format: FrameFormat,
     pub color: ColorProfile,
-    /// Video start time minus container start time. Input `-ss` is relative
-    /// to the container start, while frame 0 is the first video frame.
+    /// When the first video frame shows, from the container's start time on.
+    /// Input `-ss` counts from there, while frame 0 is the first video frame.
     pub seek_base_s: f64,
+    /// Input `-ss` can land late in this container (see `fs_media::seek`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loose_seek: bool,
     /// Trim: frame 0 of the plan is this many seconds into the video.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub trim_start_s: f64,

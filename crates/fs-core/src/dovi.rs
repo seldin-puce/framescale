@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use fs_dovi::{DoviConfig, SourceRpus};
 use fs_media::plan::{self, DoviPlan};
+use fs_media::seek::{self, Video};
 use fs_media::{argv, probe};
 use fs_types::MediaInfo;
 use fs_types::worker::{DecodePlan, RenderPlan};
@@ -27,7 +28,7 @@ pub(crate) async fn probe_source(
     let (ffmpeg, ffprobe) = (ffmpeg.to_path_buf(), ffprobe.to_path_buf());
     let input = input.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut info = probe::probe(&ffprobe, &input).map_err(|e| e.to_string())?;
+        let mut info = probe::probe(&ffmpeg, &ffprobe, &input).map_err(|e| e.to_string())?;
         let problem = if plan::merges_enhancement_layer(&info) {
             probe::probe_layers(&ffmpeg, &mut info).err()
         } else {
@@ -168,16 +169,14 @@ impl DoviStep {
         Ok(())
     }
 
-    /// When the decoder's first frame shows, on the source's timeline.
+    /// When the decoder's first frame shows, on the timeline of
+    /// [`Self::source_rpus`].
     fn first_shown_s(&self) -> Result<f64, String> {
-        let out = fs_proc::command(&self.ffmpeg)
-            .args(argv::first_frame_probe(&self.decode).as_slice())
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("could not run ffmpeg: {e}"))?;
-        let at = probe::showinfo_pts_time(&String::from_utf8_lossy(&out.stderr))
+        let video = Video::of_plan(&self.decode);
+        let seek = seek::to_frame(&self.ffmpeg, &self.decode, 0);
+        let at = seek::first_frame_s(&self.ffmpeg, video.input, video.stream_index, &seek)
             .ok_or("the decoder's first frame couldn't be read")?;
-        Ok(at + argv::seek_seconds(&self.decode, 0))
+        Ok(at + seek.origin_s() - video.clock_start_s())
     }
 
     fn check_leading_frames(&self) -> Result<(), String> {

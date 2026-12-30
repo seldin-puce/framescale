@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use fs_core::{Services, run_job};
 use fs_dovi::{Conversion, Geometry, SourceRpus};
 use fs_media::encoders::{EncoderEnv, Os};
+use fs_media::seek::Seek;
 use fs_types::pipeline::*;
 use fs_types::{JobEvent, JobId, JobState, MediaInfo, WarningCode};
 
@@ -127,7 +128,7 @@ async fn render_with_warnings(r: &Rig, spec: JobSpec) -> (MediaInfo, Vec<(Warnin
     }
     let final_state = task.await.expect("join");
     assert_eq!(final_state, JobState::Done, "states: {states:?}");
-    let info = fs_media::probe::probe(&r.ffprobe, &out).expect("probe out");
+    let info = fs_media::probe::probe(&r.ffmpeg, &r.ffprobe, &out).expect("probe out");
     (info, warnings)
 }
 
@@ -165,7 +166,7 @@ async fn trim_crop_stabilize_to_a_target_size() {
     let src = shaky_letterboxed(&r);
 
     // The bars are found the way the app looks for them.
-    let a = fs_media::argv::crop_detect(&src, 0, 1.0, 24);
+    let a = fs_media::argv::crop_detect(&src, 0, &Seek::exact(1.0), 24);
     let o = Command::new(&r.ffmpeg)
         .args(a.as_slice())
         .output()

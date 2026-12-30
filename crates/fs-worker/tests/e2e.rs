@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fs_media::encoders::{EncoderEnv, Os};
+use fs_media::seek::Video;
 use fs_media::{analyze, mux, plan, probe, rate};
 use fs_types::JobId;
 use fs_types::pipeline::*;
@@ -119,18 +120,23 @@ fn lossless_plan(
     trim: Option<Trim>,
     pix_fmt: &str,
 ) -> (RenderPlan, fs_types::MediaInfo, Vec<u64>) {
-    let info = probe::probe(&t.ffprobe, src).expect("probe");
+    let info = probe::probe(&t.ffmpeg, &t.ffprobe, src).expect("probe");
     let conform = rate::conform_rate(
         Some(info.video.r_frame_rate),
         Some(info.video.avg_frame_rate),
     );
+    let range = trim.map(|part| {
+        Video::new(src, &info)
+            .seek(&t.ffmpeg, mux::video_offset(&info) + part.start_s)
+            .lasting(part.end_s - part.start_s)
+    });
     let a = analyze::argv(
         src,
         info.video.index,
         &fs_types::worker::HwDecode::None,
         conform,
         Some(10.0),
-        trim.map(|t| (t.start_s, t.end_s - t.start_s)),
+        range.as_ref(),
     );
     let out = Command::new(&t.ffmpeg)
         .args(a.as_slice())
@@ -394,7 +400,7 @@ fn full_run_cut_holds_and_bit_exact_resume() {
         .output()
         .expect("mux");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let fin = probe::probe(&t.ffprobe, &out).expect("probe final");
+    let fin = probe::probe(&t.ffmpeg, &t.ffprobe, &out).expect("probe final");
     assert_eq!(fin.audio.len(), 1);
     assert_eq!((fin.video.width, fin.video.height), (320, 240));
     assert_eq!(
@@ -408,6 +414,64 @@ fn full_run_cut_holds_and_bit_exact_resume() {
         fin.video.start_time,
         fin.audio[0].start_time
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// FFmpeg can't start at an exact frame of a transport stream. A trimmed
+/// render that is stopped still continues with the right one.
+#[test]
+fn a_transport_stream_resumes_bit_exactly() {
+    let Some(t) = tools() else {
+        return eprintln!("skip: FS_FFMPEG/FS_FFPROBE unset");
+    };
+    let dir = tmp("ts");
+    let src = dir.join("src.ts");
+    #[rustfmt::skip]
+    ff(&t, &[
+        "-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=8", "-c:v", "mpeg2video",
+        "-b:v", "2M", "-bf", "2", "-g", "80", "-sc_threshold", "1000000000",
+        src.to_str().expect("utf8"),
+    ]);
+    let run = |name: &str, stop: bool| {
+        let segments = dir.join(name);
+        let stages = vec![StageConfig::Upscale {
+            model: reference(),
+            scale: 2,
+            denoise: None,
+        }];
+        // Frames 24 to 144: neither end is a keyframe.
+        let trim = Some(Trim {
+            start_s: 1.0,
+            end_s: 6.0,
+        });
+        let (plan, ..) = lossless_plan(&t, &src, &segments, stages, trim, "yuv420p");
+        assert_eq!((plan.total_frames, plan.segment_frames), (120, 96));
+        let start = StartPoint {
+            segment: 0,
+            first_frame: 0,
+            expected_hash: None,
+        };
+        let mut log = run_worker(&plan, start, stop);
+        let mut done = std::mem::take(&mut log.committed);
+        if stop {
+            assert_eq!((log.exit, done.len()), (exit::STOPPED, 1));
+            let resume = StartPoint {
+                segment: 1,
+                first_frame: 96,
+                expected_hash: done[0].next_hash,
+            };
+            log = run_worker(&plan, resume, false);
+            done.append(&mut log.committed);
+        }
+        assert_eq!(log.exit, exit::OK, "{:?}", log.errors);
+        assert!(log.warnings.is_empty(), "{:?}", log.warnings);
+        let out = dir.join(format!("{name}.mkv"));
+        concat(&t, &segments, &done, &out);
+        framemd5(&t, &out)
+    };
+    let whole = run("whole", false);
+    assert_eq!(whole.len(), 120);
+    assert_eq!(run("resumed", true), whole);
     let _ = std::fs::remove_dir_all(dir);
 }
 

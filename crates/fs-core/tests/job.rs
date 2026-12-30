@@ -144,7 +144,7 @@ async fn full_job_with_hard_pause_and_resume() {
     );
     assert_eq!(states.last(), Some(&JobState::Done));
 
-    let info = fs_media::probe::probe(&env("FS_FFPROBE").expect("p"), &out).expect("probe out");
+    let info = fs_media::probe::probe(&svc.ffmpeg, &svc.ffprobe, &out).expect("probe out");
     assert_eq!((info.video.width, info.video.height), (384, 216));
     assert_eq!(info.audio.len(), 1);
     assert!(

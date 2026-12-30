@@ -377,25 +377,35 @@ async fn compare_session_streams_aligned_frames() {
     assert_eq!(s.frame(After, 0).await, Err(FrameError::Closed));
 
     // A clip that hasn't been rendered: the source alone, on its own grid,
-    // with one decoder behind both sides.
-    let s = CompareSession::open_source(&ffmpeg, &ffprobe, &src, 4000)
-        .await
-        .expect("open source");
-    let i = s.info.clone();
-    assert_eq!((i.width, i.height, i.frames), (320, 180, 72));
-    assert!((i.fps - 24.0).abs() < 1e-9);
-    for n in (30..40).chain([3, 71]) {
-        let (b, a) = tokio::join!(s.frame(Before, n), s.frame(After, n));
-        let (b, a) = (b.expect("before"), a.expect("after"));
-        assert_eq!(b, a, "one decoder serves both sides");
-        assert_eq!(
-            index(luma(&ffmpeg, &b, &dir)),
-            (n % 11) as i64,
-            "source #{n}"
-        );
+    // with one decoder behind both sides. In the transport stream, FFmpeg
+    // alone would start at the second keyframe, frame 64, for most of these.
+    let stream = dir.join("src.ts");
+    #[rustfmt::skip]
+    make(&[
+        "-f", "lavfi", "-i", &coded("320x180", 24), "-c:v", "mpeg2video",
+        "-q:v", "1", "-g", "64", "-sc_threshold", "1000000000",
+    ], &stream);
+    for file in [&src, &stream] {
+        let s = CompareSession::open_source(&ffmpeg, &ffprobe, file, 4000)
+            .await
+            .expect("open source");
+        let i = s.info.clone();
+        assert_eq!((i.width, i.height, i.frames), (320, 180, 72));
+        assert!((i.fps - 24.0).abs() < 1e-9);
+        for n in (30..40).chain([3, 71]) {
+            let (b, a) = tokio::join!(s.frame(Before, n), s.frame(After, n));
+            let (b, a) = (b.expect("before"), a.expect("after"));
+            assert_eq!(b, a, "one decoder serves both sides");
+            assert_eq!(
+                index(luma(&ffmpeg, &b, &dir)),
+                (n % 11) as i64,
+                "{} #{n}",
+                file.display()
+            );
+        }
+        let full = s.still(Before, 12).await.expect("still");
+        assert_eq!(index(luma(&ffmpeg, &full, &dir)), 1, "source #12");
+        assert_eq!(s.frame(Before, 72).await, Err(FrameError::PastEnd));
     }
-    let full = s.still(Before, 12).await.expect("still");
-    assert_eq!(index(luma(&ffmpeg, &full, &dir)), 1, "source #12");
-    assert_eq!(s.frame(Before, 72).await, Err(FrameError::PastEnd));
     let _ = std::fs::remove_dir_all(dir);
 }

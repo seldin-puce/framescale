@@ -8,6 +8,7 @@ use fs_types::pipeline::Crop;
 use fs_types::worker::{DecodePlan, EncodePlan, FrameFormat, HwDecode, StabilizePlan};
 
 use crate::color;
+use crate::seek::Seek;
 
 /// An FFmpeg argument list (excluding the program name).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,16 +103,6 @@ pub fn hwaccel_args(hw: &HwDecode) -> Vec<String> {
     }
 }
 
-/// Seconds to pass to input `-ss` so decoding starts at conformed frame `n`
-/// of the plan (frame 0 is the trim start, if any).
-pub fn seek_seconds(plan: &DecodePlan, n: u64) -> f64 {
-    if n == 0 && plan.trim_start_s <= 0.0 {
-        0.0
-    } else {
-        plan.seek_base_s + plan.trim_start_s.max(0.0) + plan.conform_rate.frame_time(n)
-    }
-}
-
 /// A value for a filter option, escaped for both levels FFmpeg parses
 /// (the option string, then the filtergraph), so any path survives.
 pub fn filter_value(v: &str) -> String {
@@ -141,10 +132,11 @@ fn crop_filter(c: &Crop) -> String {
     )
 }
 
-/// The decoder's filters up to (not including) the RGB conversion: the
-/// conform, then crop. `vidstabdetect` runs on exactly these frames.
-fn conform_filters(plan: &DecodePlan) -> Vec<String> {
-    let mut f = Vec::new();
+/// The decoder's filters up to (not including) the RGB conversion: the rest
+/// of the seek, the conform, then crop. `vidstabdetect` runs on exactly these
+/// frames.
+fn conform_filters(plan: &DecodePlan, seek: &Seek) -> Vec<String> {
+    let mut f = seek.filters();
     if let Some(send_field) = plan.deinterlace {
         f.push(format!(
             "bwdif=mode={}:parity=auto:deint=all",
@@ -160,8 +152,8 @@ fn conform_filters(plan: &DecodePlan) -> Vec<String> {
 }
 
 /// The filter chain from decoded source frames to raw RGB for the engine.
-pub fn decode_filter(plan: &DecodePlan) -> String {
-    let mut f = conform_filters(plan);
+pub fn decode_filter(plan: &DecodePlan, seek: &Seek) -> String {
+    let mut f = conform_filters(plan, seek);
     if let Some(s) = &plan.stabilize {
         f.push(stabilize_transform(s));
     }
@@ -185,10 +177,14 @@ fn stabilize_transform(s: &StabilizePlan) -> String {
 
 /// Input options shared by every pass over the plan's frames: hardware
 /// decode, and the trim/resume seek.
-fn plan_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
+fn plan_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64, seek: &Seek) {
     a.args(hwaccel_args(&plan.hw));
-    seek_input(a, plan, start_frame);
+    plan_source(a, plan, seek);
     limit_frames(a, plan, start_frame);
+}
+
+fn plan_source(a: &mut Argv, plan: &DecodePlan, seek: &Seek) {
+    source(a, Path::new(&plan.input), plan.stream_index, seek);
 }
 
 /// Stops at the end of the trim, for a run from conformed frame `start_frame`.
@@ -201,38 +197,36 @@ fn limit_frames(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
     }
 }
 
-/// The plan's source from conformed frame `start_frame` on.
-fn seek_input(a: &mut Argv, plan: &DecodePlan, start_frame: u64) {
-    let seek = seek_seconds(plan, start_frame);
-    if seek > 0.0 {
-        a.args(["-ss", &format!("{seek:.6}")]);
-    }
-    a.arg("-i").arg(&plan.input);
-    a.args(["-map", &format!("0:{}", plan.stream_index)]);
+/// One video stream of `input`, from `seek` on (which may also need filters).
+fn source(a: &mut Argv, input: &Path, stream_index: u32, seek: &Seek) {
+    seek.input(a);
+    a.arg("-i").arg(input);
+    a.args(["-map", &format!("0:{stream_index}")]);
 }
 
-/// Logs (with `showinfo`) the first frame [`decode`] gets. With the same seek
-/// FFmpeg picks the same frame, and near frame boundaries only it can tell
-/// which one that is.
-pub fn first_frame_probe(plan: &DecodePlan) -> Argv {
+/// Logs (with `showinfo`) the first frame that a pass with this seek gets.
+pub fn first_frame(input: &Path, stream_index: u32, seek: &Seek) -> Argv {
     let mut a = base("info");
-    seek_input(&mut a, plan, 0);
-    a.args(["-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"]);
+    source(&mut a, input, stream_index, seek);
+    let mut f = seek.filters();
+    f.push("showinfo".into());
+    a.args(["-frames:v", "1", "-vf", &f.join(","), "-f", "null", "-"]);
     a
 }
 
 /// Decoder: source → conformed raw RGB frames on stdout, starting at conformed
-/// frame `start_frame` (approximately; the worker aligns exactly via hashes).
-pub fn decode(plan: &DecodePlan, start_frame: u64) -> Argv {
+/// frame `start_frame`, which is where `seek` leads (see
+/// [`crate::seek::to_frame`]; the worker aligns exactly via hashes).
+pub fn decode(plan: &DecodePlan, start_frame: u64, seek: &Seek) -> Argv {
     let mut a = base("warning");
-    plan_input(&mut a, plan, start_frame);
-    rgb_output(&mut a, plan);
+    plan_input(&mut a, plan, start_frame, seek);
+    rgb_output(&mut a, plan, seek);
     a
 }
 
 /// Conformed raw RGB frames on stdout.
-fn rgb_output(a: &mut Argv, plan: &DecodePlan) {
-    a.args(["-vf", &decode_filter(plan)]);
+fn rgb_output(a: &mut Argv, plan: &DecodePlan, seek: &Seek) {
+    a.args(["-vf", &decode_filter(plan, seek)]);
     a.args([
         "-f",
         "rawvideo",
@@ -259,17 +253,17 @@ pub struct LayeredDecode {
     pub convert: Argv,
 }
 
-/// See [`LayeredDecode`]. `start_frame` is as for [`decode`].
-pub fn decode_layers(plan: &DecodePlan, start_frame: u64) -> LayeredDecode {
+/// See [`LayeredDecode`]. `start_frame` and `seek` are as for [`decode`].
+pub fn decode_layers(plan: &DecodePlan, start_frame: u64, seek: &Seek) -> LayeredDecode {
     let mut base_layer = base("warning");
     base_layer.args(hwaccel_args(&plan.hw));
     base_layer.arg("-copyts");
-    seek_input(&mut base_layer, plan, start_frame);
+    plan_source(&mut base_layer, plan, seek);
     raw_frames_output(&mut base_layer);
 
     let mut copy = base("error");
     copy.arg("-copyts");
-    seek_input(&mut copy, plan, start_frame);
+    plan_source(&mut copy, plan, seek);
     copy.args(["-c:v", "copy"]);
     source_times_output(&mut copy);
 
@@ -282,7 +276,7 @@ pub fn decode_layers(plan: &DecodePlan, start_frame: u64) -> LayeredDecode {
     limit_frames(&mut convert, plan, start_frame);
     // Three more processes hold frames already: don't also queue 8 large ones.
     convert.args(["-thread_queue_size", "1"]);
-    rgb_output(&mut convert, plan);
+    rgb_output(&mut convert, plan, &seek.after_first_frame());
     LayeredDecode {
         base: base_layer,
         copy,
@@ -320,11 +314,11 @@ pub fn first_packets(input: &Path, stream_index: u32, packets: u32) -> Argv {
 
 /// The motion-analysis pass for stabilization: the plan's frames from frame
 /// 0, exactly as the decoder will see them, into `vidstabdetect`, which
-/// writes the transforms file.
-pub fn stabilize_detect(plan: &DecodePlan, s: &StabilizePlan) -> Argv {
+/// writes the transforms file. `seek` leads to frame 0.
+pub fn stabilize_detect(plan: &DecodePlan, s: &StabilizePlan, seek: &Seek) -> Argv {
     let mut a = base("warning");
-    plan_input(&mut a, plan, 0);
-    let mut f = conform_filters(plan);
+    plan_input(&mut a, plan, 0, seek);
+    let mut f = conform_filters(plan, seek);
     f.push(format!(
         "vidstabdetect=result={}:shakiness={}:accuracy=15",
         filter_value(&s.transforms),
@@ -334,21 +328,18 @@ pub fn stabilize_detect(plan: &DecodePlan, s: &StabilizePlan) -> Argv {
     a
 }
 
-/// Black-bar detection: `frames` frames from `at_s` through `cropdetect`,
+/// Black-bar detection: `frames` frames from `seek` on through `cropdetect`,
 /// whose findings go to stderr at `info` level (`crop=w:h:x:y`).
-pub fn crop_detect(input: &Path, stream_index: u32, at_s: f64, frames: u32) -> Argv {
+pub fn crop_detect(input: &Path, stream_index: u32, seek: &Seek, frames: u32) -> Argv {
     let mut a = base("info");
-    if at_s > 0.0 {
-        a.args(["-ss", &format!("{at_s:.3}")]);
-    }
-    a.arg("-i").arg(input);
+    source(&mut a, input, stream_index, seek);
+    let mut f = seek.filters();
+    f.push("cropdetect=limit=0.094:round=2:reset=0".into());
     a.args([
-        "-map",
-        &format!("0:{stream_index}"),
         "-frames:v",
         &frames.to_string(),
         "-vf",
-        "cropdetect=limit=0.094:round=2:reset=0",
+        &f.join(","),
         "-an",
         "-sn",
         "-f",
@@ -476,14 +467,13 @@ pub fn jpeg_sequence(
     a
 }
 
-/// Decoding starts this long before the requested time, so the frame on
-/// screen at that time is included even for low-frame-rate sources.
-const COMPARE_PREROLL_S: f64 = 0.5;
-
 /// Compare player: `frames` frames of `input` on the output's frame grid,
 /// starting at media time `at_s` (relative to the file start), as a stream of
 /// concatenated JPEGs on stdout. Display-sized when `size` is given, native
 /// resolution otherwise; HDR is tone-mapped for display.
+///
+/// `seek` has to lead a little further back, so that the frame on screen at
+/// `at_s` is included.
 ///
 /// The `fps` filter is anchored at `at_s` instead of the first decoded frame:
 /// each output tick shows the latest input frame at or before it, so a seek
@@ -493,6 +483,7 @@ const COMPARE_PREROLL_S: f64 = 0.5;
 pub fn compare_frames(
     input: &Path,
     stream_index: u32,
+    seek: &Seek,
     at_s: f64,
     frames: u64,
     fps: fs_types::Rational,
@@ -501,31 +492,23 @@ pub fn compare_frames(
     color: &fs_types::media::ColorProfile,
     quality: u8,
 ) -> Argv {
-    let seek = (at_s - COMPARE_PREROLL_S).max(0.0);
     let mut a = base("error");
-    if seek > 0.0 {
-        a.args(["-ss", &format!("{seek:.6}")]);
-    }
-    a.arg("-i").arg(input);
-    a.args([
-        "-map",
-        &format!("0:{stream_index}"),
-        "-frames:v",
-        &frames.to_string(),
-    ]);
+    source(&mut a, input, stream_index, seek);
+    a.args(["-frames:v", &frames.to_string()]);
     let crop = crop.map_or_else(String::new, |c| format!(",{}", crop_filter(c)));
     let scale = size.map_or_else(String::new, |(w, h)| {
         format!(",scale={w}:{h}:flags=bicubic")
     });
-    let vf = format!(
+    let mut f = seek.filters();
+    f.push(format!(
         "fps=fps={fps}:start_time={:.6}:round=near{crop}{scale},{},{}",
-        at_s - seek,
+        at_s - seek.origin_s(),
         color::to_rgb_filter(color, color.needs_high_precision()),
         color::display_jpeg_filter(color)
-    );
+    ));
     a.args([
         "-vf",
-        &vf,
+        &f.join(","),
         "-c:v",
         "mjpeg",
         "-qmin",
@@ -537,26 +520,27 @@ pub fn compare_frames(
     a
 }
 
-/// One small JPEG thumbnail from a source file at `at_s` seconds.
+/// One small JPEG thumbnail of the source's frame at `seek`.
 pub fn thumbnail(
     input: &Path,
     stream_index: u32,
-    at_s: f64,
+    seek: &Seek,
     color: &fs_types::media::ColorProfile,
     width: u32,
     out: &Path,
 ) -> Argv {
     let mut a = base("error");
-    a.args(["-ss", &format!("{at_s:.3}")]).arg("-i").arg(input);
-    a.args(["-map", &format!("0:{stream_index}"), "-frames:v", "1"]);
+    source(&mut a, input, stream_index, seek);
+    a.args(["-frames:v", "1"]);
     let hp = color.needs_high_precision();
-    let vf = format!(
+    let mut f = seek.filters();
+    f.push(format!(
         "scale={width}:-2:flags=bicubic,{},{}",
         color::to_rgb_filter(color, hp),
         color::display_jpeg_filter(color)
-    );
-    a.args(["-vf", &vf, "-c:v", "mjpeg", "-q:v", "4", "-update", "1"])
-        .arg(out);
+    ));
+    a.args(["-vf", &f.join(","), "-c:v", "mjpeg", "-q:v", "4"]);
+    a.args(["-update", "1"]).arg(out);
     a
 }
 
@@ -643,6 +627,7 @@ mod tests {
             frame_format: FrameFormat::Rgb24,
             color: sdr(),
             seek_base_s: 0.5,
+            loose_seek: false,
             trim_start_s: 0.0,
             frame_limit: None,
             crop: None,
@@ -651,14 +636,22 @@ mod tests {
         }
     }
 
+    /// With an index in the container, a seek needs no FFmpeg.
+    fn to_frame(p: &DecodePlan, n: u64) -> Seek {
+        crate::seek::to_frame(Path::new("/no/ffmpeg"), p, n)
+    }
+    fn decode_from(p: &DecodePlan, n: u64) -> Argv {
+        decode(p, n, &to_frame(p, n))
+    }
+
     #[test]
     fn layers_share_the_seek_and_only_the_last_step_filters() {
         let mut p = dplan();
         p.trim_start_s = 10.0;
         p.frame_limit = Some(240);
-        let l = decode_layers(&p, 96);
+        let l = decode_layers(&p, 96, &to_frame(&p, 96));
         // Both readers of the source start at the same packet, on its clock.
-        let seek = decode(&p, 96).value_of("-ss");
+        let seek = decode_from(&p, 96).value_of("-ss");
         assert!(seek.is_some());
         for a in [&l.base, &l.copy] {
             assert_eq!(a.value_of("-ss"), seek);
@@ -683,7 +676,7 @@ mod tests {
         }
         // The conform, crop and RGB steps, and the end of the trim, as in `decode`.
         for flag in ["-vf", "-frames:v", "-pix_fmt"] {
-            assert_eq!(l.convert.value_of(flag), decode(&p, 96).value_of(flag));
+            assert_eq!(l.convert.value_of(flag), decode_from(&p, 96).value_of(flag));
         }
         assert_eq!(l.convert.value_of("-ss"), None);
     }
@@ -693,15 +686,62 @@ mod tests {
         let mut p = dplan();
         p.trim_start_s = 10.0;
         p.frame_limit = Some(240);
-        let a = decode(&p, 0);
+        let a = decode_from(&p, 0);
         assert_eq!(a.value_of("-ss").as_deref(), Some("10.500000"));
         assert_eq!(a.value_of("-frames:v").as_deref(), Some("240"));
-        let a = decode(&p, 96);
+        let a = decode_from(&p, 96);
         assert_eq!(a.value_of("-frames:v").as_deref(), Some("144"));
-        let a = first_frame_probe(&p);
+        let a = first_frame(Path::new(&p.input), 0, &to_frame(&p, 0));
         assert_eq!(a.value_of("-ss").as_deref(), Some("10.500000"));
         assert_eq!(a.value_of("-frames:v").as_deref(), Some("1"));
         assert_eq!(a.value_of("-vf").as_deref(), Some("showinfo"));
+    }
+
+    #[test]
+    fn a_loose_seek_drops_frames_before_any_other_filter() {
+        let mut p = dplan();
+        p.loose_seek = true;
+        p.trim_start_s = 1.0;
+        p.deinterlace = Some(false);
+        // So near the start that no FFmpeg is asked for a place to start at.
+        let seek = to_frame(&p, 0);
+        let cut = "setpts=PTS-STARTPTS,trim=start=0.999000";
+        let a = decode(&p, 0, &seek);
+        assert_eq!(a.value_of("-ss"), None);
+        let vf = a.value_of("-vf").expect("vf");
+        assert!(vf.starts_with(&format!("{cut},bwdif=")), "{vf}");
+        let s = StabilizePlan::for_strength(1, "/t.trf".into());
+        let vf = stabilize_detect(&p, &s, &seek).value_of("-vf").expect("vf");
+        assert!(vf.starts_with(&format!("{cut},bwdif=")), "{vf}");
+        // The layers are merged from the first frame that's read on.
+        let l = decode_layers(&p, 0, &seek);
+        assert_eq!(
+            l.base.value_of("-vf").as_deref(),
+            Some("format=yuv420p10le")
+        );
+        assert_eq!(l.convert.value_of("-vf"), a.value_of("-vf"));
+
+        let input = Path::new(&p.input);
+        let first = first_frame(input, 0, &seek).value_of("-vf");
+        assert_eq!(first, Some(format!("{cut},showinfo")));
+        let vf = crop_detect(input, 0, &seek, 24)
+            .value_of("-vf")
+            .expect("vf");
+        assert!(vf.starts_with(&format!("{cut},cropdetect=")), "{vf}");
+        let vf = thumbnail(input, 0, &seek, &sdr(), 320, Path::new("/t.jpg"))
+            .value_of("-vf")
+            .expect("vf");
+        assert!(vf.starts_with(&format!("{cut},scale=320")), "{vf}");
+        // The grid begins at the wanted time on FFmpeg's clock: 0.5 s into the
+        // file is its 0.
+        let fps = Rational::new(25, 1);
+        let vf = compare_frames(input, 0, &seek, 2.0, 1, fps, None, None, &sdr(), 3)
+            .value_of("-vf")
+            .expect("vf");
+        assert!(
+            vf.starts_with(&format!("{cut},fps=fps=25/1:start_time=1.500000:")),
+            "{vf}"
+        );
     }
 
     #[test]
@@ -717,7 +757,7 @@ mod tests {
             1,
             "/work/it's: [odd], ok;.trf".into(),
         ));
-        let vf = decode_filter(&p);
+        let vf = decode_filter(&p, &to_frame(&p, 0));
         assert!(
             vf.contains("fps=24000/1001:round=near,crop=w=1920:h=800:x=0:y=140:exact=1,vidstabtransform=input="),
             "{vf}"
@@ -727,7 +767,7 @@ mod tests {
             vf.contains(r"input=/work/it\\\'s\\: \[odd\]\, ok\;.trf:smoothing=20"),
             "{vf}"
         );
-        let d = stabilize_detect(&p, p.stabilize.as_ref().expect("stab"));
+        let d = stabilize_detect(&p, p.stabilize.as_ref().expect("stab"), &to_frame(&p, 0));
         let dvf = d.value_of("-vf").expect("vf");
         assert!(dvf.contains("exact=1,vidstabdetect=result="), "{dvf}");
         assert!(!dvf.contains("zscale"), "{dvf}");
@@ -775,7 +815,7 @@ mod tests {
 
     #[test]
     fn decode_keeps_hostile_path_as_single_arg() {
-        let a = decode(&dplan(), 0);
+        let a = decode_from(&dplan(), 0);
         assert_eq!(
             a.value_of("-i").as_deref(),
             Some("/media/my clip; rm -rf.mov")
@@ -792,7 +832,7 @@ mod tests {
 
     #[test]
     fn decode_seek_is_relative_to_video_start() {
-        let a = decode(&dplan(), 24_000);
+        let a = decode_from(&dplan(), 24_000);
         // 24000 frames at 23.976 = 1001 s, + 0.5 s video-vs-container start offset.
         assert_eq!(a.value_of("-ss").as_deref(), Some("1001.500000"));
     }
@@ -801,7 +841,7 @@ mod tests {
     fn deinterlace_precedes_conform() {
         let mut p = dplan();
         p.deinterlace = Some(true);
-        let vf = decode_filter(&p);
+        let vf = decode_filter(&p, &to_frame(&p, 0));
         assert!(vf.starts_with("bwdif=mode=1"), "{vf}");
     }
 

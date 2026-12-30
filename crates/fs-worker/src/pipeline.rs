@@ -313,11 +313,12 @@ pub fn run(job: WorkerJob, ctrl: Arc<Control>, emit: &Emitter) -> Result<Outcome
     };
     let d = &plan.decode;
     let (w, h, format) = (d.width, d.height, d.frame_format);
+    let seek = fs_media::seek::to_frame(std::path::Path::new(&plan.ffmpeg), d, seek_to);
     let mut decoder = if d.enhancement {
-        let argv = fs_media::argv::decode_layers(d, seek_to);
+        let argv = fs_media::argv::decode_layers(d, seek_to, &seek);
         Decoder::spawn_layered(&plan.ffmpeg, &argv, w, h, format, ctrl.clone())
     } else {
-        let argv = fs_media::argv::decode(d, seek_to);
+        let argv = fs_media::argv::decode(d, seek_to, &seek);
         Decoder::spawn(&plan.ffmpeg, &argv, w, h, format, ctrl.clone())
     }
     .map_err(|e| Fatal::new(FailureKind::Io, format!("could not start decoder: {e}")))?;

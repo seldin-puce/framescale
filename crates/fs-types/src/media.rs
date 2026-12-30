@@ -291,6 +291,8 @@ pub struct AudioStream {
 pub struct SubtitleStream {
     pub index: u32,
     pub codec: String,
+    /// Unknown if its first line comes later than what was probed.
+    pub start_time: Option<f64>,
     pub language: Option<String>,
     /// Image-based (PGS/VobSub/DVB): cannot be converted to text formats.
     pub bitmap: bool,

@@ -1,16 +1,17 @@
 //! Final mux: AI video + original audio/subtitles/chapters/metadata.
 //!
 //! Audio is never decoded (`-c:a copy`) when the container accepts the codec,
-//! so samples and timestamps stay bit-exact. The only timing correction is the
-//! source's video-vs-container start offset, applied with `-itsoffset`.
+//! so samples and timestamps stay bit-exact. The only timing correction is when
+//! the source's video and its other tracks start, applied with `-itsoffset`.
 
 use std::path::Path;
 
 use fs_types::WarningCode;
-use fs_types::media::MediaInfo;
+use fs_types::media::{MediaInfo, SubtitleStream};
 use fs_types::pipeline::{Container, VideoCodec};
 
 use crate::argv::Argv;
+use crate::seek;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MuxPlan {
@@ -42,6 +43,44 @@ fn is_text_sub(codec: &str) -> bool {
 /// rendered video starts at 0, so it has to be shifted by this to keep sync.
 pub fn video_offset(source: &MediaInfo) -> f64 {
     (source.video.start_time - source.start_time).max(0.0)
+}
+
+/// How much too early FFmpeg would place the source's tracks, of which the
+/// first starts at one of `starts`, when it reads from `from_s` on: in a loose
+/// format its clock starts with the tracks that are read, not with the file.
+fn tracks_offset(source: &MediaInfo, starts: impl Iterator<Item = f64>, from_s: f64) -> f64 {
+    if !seek::is_loose(&source.format) {
+        return 0.0;
+    }
+    // A time before the file's start stands for an unknown one.
+    let known = starts
+        .map(|s| s - source.start_time)
+        .filter(|s| *s > -0.001);
+    let first = known.fold(f64::INFINITY, f64::min);
+    if first.is_finite() {
+        (first - from_s).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Bitstream filters that cut a subtitle track to a trimmed part: drop lines
+/// that ended before it, and shorten those that run into or out of it.
+/// Otherwise one that is still shown at the end makes the file longer.
+fn cut_lines(duration_s: f64) -> String {
+    format!(
+        "noise=drop=lte(pts+d\\,0),setts=pts=max(PTS\\,0):dts=max(DTS\\,0):\
+         duration=min(PTS+DURATION\\,{duration_s:.6}/TB)-max(PTS\\,0)"
+    )
+}
+
+/// What a subtitle track becomes in this container, if it can hold it.
+fn subtitle_codec(container: Container, sub: &SubtitleStream) -> Option<&'static str> {
+    match container {
+        Container::Mkv => Some("copy"),
+        _ if !sub.bitmap && is_text_sub(&sub.codec) => Some("mov_text"),
+        _ => None,
+    }
 }
 
 /// What the rendered video covers of the source.
@@ -76,24 +115,39 @@ pub fn plan(
         "-progress",
         "pipe:1",
     ]);
-    let offset = video_offset(source);
-    match span.trim {
-        // The source is read from the trimmed part's first frame, so both
-        // inputs start at 0 together.
-        Some(_) => {}
-        None if offset > 0.0005 => {
+    let shift = |a: &mut Argv, offset: f64| {
+        if offset > 0.0005 {
             a.args(["-itsoffset", &format!("{offset:.6}")]);
         }
-        None => {}
-    }
+    };
+    let offset = video_offset(source);
+    // The source is read from the trimmed part's first frame, so both inputs
+    // start at 0 together.
+    let from_s = match span.trim {
+        Some((start, _)) => offset + start,
+        None => {
+            shift(&mut a, offset);
+            0.0
+        }
+    };
     a.arg("-i").arg(video);
-    if let Some((start, duration)) = span.trim {
+    if let Some((_, duration)) = span.trim {
         a.args([
             "-ss",
-            &format!("{:.6}", offset + start),
+            &format!("{from_s:.6}"),
             "-t",
             &format!("{duration:.6}"),
         ]);
+    }
+    if !span.slow_motion {
+        let audio = source.audio.iter().map(|t| t.start_time);
+        let subtitles = source
+            .subtitles
+            .iter()
+            .filter(|t| subtitle_codec(container, t).is_some())
+            .filter_map(|t| t.start_time);
+        let offset = tracks_offset(source, audio.chain(subtitles), from_s);
+        shift(&mut a, offset);
     }
     a.arg("-i").arg(&source.path);
     a.args(["-map", "0:v:0", "-c:v", "copy"]);
@@ -125,6 +179,11 @@ pub fn plan(
         a.args(["-map", &format!("1:{}", au.index)]);
         if audio_copy_ok(container, &au.codec) {
             a.args([format!("-c:a:{n}"), "copy".into()]);
+            if span.trim.is_some() {
+                // By default it also copies what's between the keyframe before
+                // the trim and the trim, and moves the picture back by that.
+                a.args([format!("-copypriorss:a:{n}"), "0".into()]);
+            }
         } else {
             a.args([
                 format!("-c:a:{n}"),
@@ -144,15 +203,13 @@ pub fn plan(
 
     let mut sn = 0usize;
     for sub in &source.subtitles {
-        let action = match container {
-            Container::Mkv => Some("copy"),
-            _ if !sub.bitmap && is_text_sub(&sub.codec) => Some("mov_text"),
-            _ => None,
-        };
-        match action {
+        match subtitle_codec(container, sub) {
             Some(c) => {
                 a.args(["-map", &format!("1:{}", sub.index)]);
                 a.args([format!("-c:s:{sn}"), c.to_owned()]);
+                if let Some((_, duration)) = span.trim {
+                    a.args([format!("-bsf:s:{sn}"), cut_lines(duration)]);
+                }
                 sn += 1;
             }
             None => warnings.push((
@@ -174,6 +231,10 @@ pub fn plan(
             // Apple players only accept the `hvc1` sample entry.
             a.args(["-tag:v", "hvc1"]);
         }
+    }
+    if let Some((_, duration)) = span.trim {
+        // Ends the chapters with it.
+        a.args(["-t", &format!("{duration:.6}")]);
     }
     a.args(["-f", container.muxer()]).arg(out);
     MuxPlan { argv: a, warnings }
@@ -256,6 +317,81 @@ mod tests {
             s.contains("-i /v.mkv -ss 2.100000 -t 3.500000 -i /in.mkv"),
             "{s}"
         );
+        // Nothing from before the trim or after its end comes along.
+        assert!(s.contains("-c:a:1 copy -copypriorss:a:1 0"), "{s}");
+        for n in 0..2 {
+            let lines = p.argv.value_of(&format!("-bsf:s:{n}")).expect("cut");
+            assert!(lines.starts_with("noise=drop=lte(pts+d\\,0),"), "{lines}");
+            assert!(lines.contains("3.500000/TB"), "{lines}");
+        }
+        assert!(s.ends_with("-t 3.500000 -f matroska /o.mkv"), "{s}");
+    }
+
+    #[test]
+    fn a_whole_video_keeps_its_tracks_untouched() {
+        let p = plan(
+            Path::new("/v.mkv"),
+            &source(),
+            Container::Mkv,
+            VideoCodec::Av1,
+            Span::default(),
+            false,
+            Path::new("/o.mkv"),
+        );
+        for option in ["-ss", "-t", "-copypriorss:a:0", "-bsf:s:0"] {
+            assert!(!p.argv.contains(option), "{}", p.argv);
+        }
+    }
+
+    #[test]
+    fn sound_that_starts_late_in_an_mpeg_stream_stays_late() {
+        let offsets = |format: &str, trim, container| {
+            let mut src = source();
+            src.format = format.into();
+            src.start_time = 1.4;
+            src.video.start_time = 1.5;
+            for (t, start) in src.audio.iter_mut().zip([2.4, 2.1]) {
+                t.start_time = start;
+            }
+            // One of unknown start doesn't count, nor does a dropped track.
+            src.subtitles[1].start_time = Some(1.9);
+            let span = Span {
+                trim,
+                slow_motion: false,
+            };
+            let codec = VideoCodec::Av1;
+            let (v, o) = (Path::new("/v.mkv"), Path::new("/o"));
+            let s = plan(v, &src, container, codec, span, false, o)
+                .argv
+                .to_string();
+            let before = |input: &str| {
+                let options = s.split(input).next().unwrap_or_default();
+                let after_last_input = options.rsplit("-i ").next().unwrap_or_default();
+                let mut words = after_last_input.split(' ');
+                words.find(|w| *w == "-itsoffset")?;
+                words.next().map(str::to_owned)
+            };
+            (before("-i /v.mkv"), before("-i /in.mkv"))
+        };
+        let at = |s: &str| Some(s.to_owned());
+        let mp4 = Container::Mp4;
+        assert_eq!(
+            offsets("mpegts", None, mp4),
+            (at("0.100000"), at("0.700000"))
+        );
+        // PGS subtitles only go into MKV.
+        assert_eq!(
+            offsets("mpeg", None, Container::Mkv),
+            (at("0.100000"), at("0.500000"))
+        );
+        // Trimmed, 0.6 s into the file: the sound comes 0.1 s after that.
+        assert_eq!(
+            offsets("mpegts", Some((0.5, 3.0)), mp4),
+            (None, at("0.100000"))
+        );
+        assert_eq!(offsets("mpegts", Some((2.0, 3.0)), mp4), (None, None));
+        // With an index, FFmpeg counts from the start of the file.
+        assert_eq!(offsets("matroska", None, mp4), (at("0.100000"), None));
     }
 
     #[test]

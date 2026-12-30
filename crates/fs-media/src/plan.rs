@@ -296,6 +296,7 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
             frame_format,
             color: v.color.clone(),
             seek_base_s: crate::mux::video_offset(i.info),
+            loose_seek: crate::seek::is_loose(&i.info.format),
             trim_start_s: trim_start_s.unwrap_or(0.0),
             frame_limit: trim_start_s.map(|_| total_frames),
             crop,
@@ -508,8 +509,8 @@ pub fn dolby_vision(
 /// `rendered` source frames are the ones the decoder gave: all of them for a
 /// whole clip, and evenly spaced at the render's rate. `first_shown_s` is when
 /// the decoder's first frame shows on the source's timeline, as FFmpeg reports
-/// it (see [`crate::argv::first_frame_probe`]): near frame boundaries, or when
-/// a seek lands past its target, only FFmpeg knows which frame it starts at.
+/// it (see [`crate::seek::first_frame_s`]): near frame boundaries only FFmpeg
+/// knows which frame it starts at.
 pub fn dolby_vision_first_frame(
     src: &SourceRpus,
     decode: &DecodePlan,

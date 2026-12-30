@@ -180,6 +180,16 @@ than the 9070 XT, which the default ranking correctly avoids.
   time), bit-exact with felbaker. The output's HDR10 values come from the RPUs
   (`probe::probe_layers`): the base layer is often mastered darker. Analysis,
   stabilization and the source viewer still use the base layer.
+- **Seeking in MPEG streams** (`.ts`, `.m2ts`, `.mts`, `.mpg`): these have no
+  index, so FFmpeg's `-ss` lands up to a whole keyframe interval late. Every
+  pass that starts inside a file (render, resume, analysis, stabilization,
+  preview, viewer, thumbnails, crop detection) asks `fs_media::seek` where to
+  start: it reads from an earlier keyframe and drops the frames before the
+  wanted one with a `trim` filter. There the probe also takes the video's start
+  from the first frame that decodes, because a recording can begin in the
+  middle of a group of pictures.
+- **Trimmed output** holds only its part: copied sound from before the cut is
+  left out, and subtitle lines and chapters are cut to it (`mux::plan`).
 - macOS: battery state and GPU temperature (IOKit) not yet wired; Linux/Windows are.
 - One unexplained `fs-core` job-test failure (worker exited "usage" with no
   message) in ~30 runs; not reproduced since. Failure messages now carry the

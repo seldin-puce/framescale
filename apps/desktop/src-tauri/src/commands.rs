@@ -100,12 +100,12 @@ pub struct ProbeResult {
 
 #[tauri::command]
 pub async fn probe_media(state: S<'_>, paths: Vec<String>) -> R<Vec<ProbeResult>> {
-    let ffprobe = state.paths.ffprobe.clone();
+    let (ffmpeg, ffprobe) = (state.paths.ffmpeg.clone(), state.paths.ffprobe.clone());
     tauri::async_runtime::spawn_blocking(move || {
         paths
             .into_iter()
             .map(
-                |p| match fs_media::probe::probe(&ffprobe, &PathBuf::from(&p)) {
+                |p| match fs_media::probe::probe(&ffmpeg, &ffprobe, &PathBuf::from(&p)) {
                     Ok(info) => ProbeResult {
                         path: p,
                         info: Some(info),
@@ -730,8 +730,8 @@ pub async fn detect_crop(state: S<'_>, path: String) -> R<Option<fs_types::Crop>
     let (ffmpeg, ffprobe) = (state.paths.ffmpeg.clone(), state.paths.ffprobe.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let input = PathBuf::from(&path);
-        let info =
-            fs_media::probe::probe(&ffprobe, &input).map_err(|e| err("probe", e.to_string()))?;
+        let info = fs_media::probe::probe(&ffmpeg, &ffprobe, &input)
+            .map_err(|e| err("probe", e.to_string()))?;
         let v = &info.video;
         let (w, h) = if v.rotation % 180 == 90 {
             (v.height, v.width)
@@ -746,7 +746,8 @@ pub async fn detect_crop(state: S<'_>, path: String) -> R<Option<fs_types::Crop>
             } else {
                 0.0
             };
-            let argv = fs_media::argv::crop_detect(&input, v.index, at, 24);
+            let seek = fs_media::seek::Video::new(&input, &info).seek(&ffmpeg, at);
+            let argv = fs_media::argv::crop_detect(&input, v.index, &seek, 24);
             let mut cmd = fs_proc::command(&ffmpeg);
             cmd.args(argv.as_slice())
                 .stdin(std::process::Stdio::null())

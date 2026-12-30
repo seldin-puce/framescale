@@ -8,9 +8,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use fs_media::{analyze, argv, color, probe, rate};
+use fs_media::{analyze, argv, color, mux, probe, rate, seek};
 use fs_types::Rational;
 use fs_types::media::{MediaInfo, TransferCharacteristic};
+use fs_types::pipeline::{Container, VideoCodec};
 use fs_types::worker::{DecodePlan, EncodePlan, FrameFormat, HdrEmbedding, HwDecode};
 
 fn tools() -> Option<(PathBuf, PathBuf)> {
@@ -77,8 +78,8 @@ fn make_cuts_clip(ff: &Path, dir: &Path) -> PathBuf {
     out
 }
 
-fn probe_info(fp: &Path, input: &Path) -> MediaInfo {
-    probe::probe(fp, input).expect("probe")
+fn probe_info(ff: &Path, fp: &Path, input: &Path) -> MediaInfo {
+    probe::probe(ff, fp, input).expect("probe")
 }
 
 fn decode_plan(info: &MediaInfo, rate: Rational, fmt: FrameFormat) -> DecodePlan {
@@ -92,7 +93,8 @@ fn decode_plan(info: &MediaInfo, rate: Rational, fmt: FrameFormat) -> DecodePlan
         height: info.video.height,
         frame_format: fmt,
         color: info.video.color.clone(),
-        seek_base_s: fs_media::mux::video_offset(info),
+        seek_base_s: mux::video_offset(info),
+        loose_seek: seek::is_loose(&info.format),
         trim_start_s: 0.0,
         frame_limit: None,
         crop: None,
@@ -102,7 +104,7 @@ fn decode_plan(info: &MediaInfo, rate: Rational, fmt: FrameFormat) -> DecodePlan
 }
 
 fn decode_all(ff: &Path, plan: &DecodePlan, start: u64) -> Vec<Vec<u8>> {
-    let a = argv::decode(plan, start);
+    let a = argv::decode(plan, start, &seek::to_frame(ff, plan, start));
     let mut child = Command::new(ff)
         .args(a.as_slice())
         .stdout(Stdio::piped())
@@ -135,11 +137,11 @@ fn probe_analyze_and_frame_exact_seek() {
     let dir = tmpdir("seek");
     let clip = make_cuts_clip(&ff, &dir);
 
-    let info = probe_info(&fp, &clip);
+    let info = probe_info(&ff, &fp, &clip);
     assert_eq!((info.video.width, info.video.height), (320, 240));
     assert_eq!(info.audio.len(), 1);
     assert!(
-        (fs_media::mux::video_offset(&info) - 0.25).abs() < 0.01,
+        (mux::video_offset(&info) - 0.25).abs() < 0.01,
         "video start offset"
     );
     let conform = rate::conform_rate(
@@ -186,6 +188,224 @@ fn probe_analyze_and_frame_exact_seek() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 10 s at 25 fps with B-frames and a keyframe every `gop` frames, and sound
+/// that starts `late_s` after the picture.
+fn make_mpeg_clip(ff: &Path, out: &Path, gop: u32, late_s: &str) {
+    let gop = gop.to_string();
+    #[rustfmt::skip]
+    ffmpeg(ff, &[
+        "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=10",
+        "-itsoffset", late_s, "-f", "lavfi", "-i", "sine=f=440:d=9",
+        "-c:v", "mpeg2video", "-b:v", "2M", "-bf", "2", "-g", &gop,
+        "-sc_threshold", "1000000000", "-c:a", "mp2",
+        out.to_str().expect("utf8"),
+    ]);
+}
+
+/// MPEG transport and program streams have no index, so FFmpeg alone starts
+/// at the next keyframe instead of the wanted frame.
+#[test]
+fn reads_mpeg_streams_from_the_exact_frame() {
+    let Some((ff, fp)) = tools() else {
+        return eprintln!("skip: FS_FFMPEG/FS_FFPROBE unset");
+    };
+    let dir = tmpdir("mpeg");
+    let conform = Rational::new(25, 1);
+    let read = |file: &Path| {
+        let info = probe_info(&ff, &fp, file);
+        let plan = decode_plan(&info, conform, FrameFormat::Rgb24);
+        assert!(plan.loose_seek, "{}", info.format);
+        let all = decode_all(&ff, &plan, 0);
+        (info, plan, all)
+    };
+    let seeks = |file: &Path| {
+        let (info, mut plan, all) = read(file);
+        let name = file.display();
+        // As a resumed render does.
+        for n in [1, 40, 63, 100, all.len() - 3] {
+            let rest = decode_all(&ff, &plan, n as u64);
+            assert_eq!(rest.len(), all.len() - n, "{name} from {n}");
+            assert!(rest[0] == all[n], "{name}: another frame than {n}");
+        }
+        // As a trimmed one does: the analysis, then the frames.
+        let (start_s, duration_s) = (3.32, 2.0);
+        let seek = seek::Video::new(file, &info)
+            .seek(&ff, mux::video_offset(&info) + start_s)
+            .lasting(duration_s);
+        let hw = HwDecode::None;
+        let a = analyze::argv(file, info.video.index, &hw, conform, None, Some(&seek));
+        let out = Command::new(&ff)
+            .args(a.as_slice())
+            .output()
+            .expect("analyze");
+        let mut p = analyze::AnalyzeParser::new();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .for_each(|l| p.feed_progress(l));
+        let frames = p.finish(conform).total_frames;
+        assert_eq!(frames, 50, "{name}");
+        plan.trim_start_s = start_s;
+        plan.frame_limit = Some(frames);
+        let part = decode_all(&ff, &plan, 0);
+        assert!(part == all[83..133], "{name}: another part");
+        let part = decode_all(&ff, &plan, 30);
+        assert!(part == all[113..133], "{name}: another part, resumed");
+        (info, all)
+    };
+    // The same recording from somewhere between two keyframes on.
+    let cut = |file: &Path, packet: usize| {
+        let bytes = std::fs::read(file).expect("read");
+        let cut = file.with_file_name(format!(
+            "cut-{}",
+            file.file_name().expect("name").to_string_lossy()
+        ));
+        std::fs::write(&cut, &bytes[bytes.len() / 8 / packet * packet..]).expect("write");
+        cut
+    };
+    std::thread::scope(|s| {
+        for (name, packet) in [("a.ts", 188), ("a.mpg", 2048)] {
+            let (dir, ff) = (&dir, &ff);
+            s.spawn(move || {
+                let file = dir.join(name);
+                make_mpeg_clip(ff, &file, 64, "0");
+                let (whole, all) = seeks(&file);
+                let (late, rest) = seeks(&cut(&file, packet));
+                // What's left begins at the next keyframe, and the probe says
+                // when that is, not when the first packet is.
+                let gone = all.len() - rest.len();
+                assert_eq!(gone, 66, "{name}: not the second keyframe");
+                assert!(rest[0] == all[gone], "{name}");
+                let later = late.video.start_time - whole.video.start_time;
+                let expected = conform.frame_time(gone as u64);
+                assert!((later - expected).abs() < 0.001, "{name}: {later}");
+            });
+        }
+        // Its only keyframe is the first frame.
+        let (dir, ff) = (&dir, &ff);
+        s.spawn(move || {
+            let file = dir.join("one.ts");
+            make_mpeg_clip(ff, &file, 600, "0");
+            seeks(&file);
+        });
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `ffprobe`'s packets of one stream: time and duration in seconds, and size.
+fn packets(fp: &Path, file: &Path, stream: &str) -> Vec<(f64, f64, u32)> {
+    let out = Command::new(fp)
+        .args(["-v", "error", "-select_streams", stream, "-of", "csv=p=0"])
+        .args(["-show_entries", "packet=pts_time,duration_time,size"])
+        .arg(file)
+        .output()
+        .expect("ffprobe");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut v = l.split(',');
+            let mut next = || v.next()?.trim().parse::<f64>().ok();
+            Some((next()?, next()?, next()? as u32))
+        })
+        .collect()
+}
+
+fn run_mux(ff: &Path, video: &Path, source: &MediaInfo, trim: Option<(f64, f64)>, out: &Path) {
+    let container = match out.extension().and_then(|e| e.to_str()) {
+        Some("mp4") => Container::Mp4,
+        _ => Container::Mkv,
+    };
+    let span = mux::Span {
+        trim,
+        slow_motion: false,
+    };
+    let m = mux::plan(video, source, container, VideoCodec::Av1, span, false, out);
+    let o = Command::new(ff)
+        .args(m.argv.as_slice())
+        .output()
+        .expect("mux");
+    let log = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{}\n{log}", m.argv);
+}
+
+/// A trim that starts between two keyframes. FFmpeg copies sound from the
+/// keyframe before it on, and lines and chapters past its end, unless told
+/// otherwise: the file became longer, and the picture started late.
+#[test]
+fn a_trimmed_file_holds_only_its_part() {
+    let Some((ff, fp)) = tools() else {
+        return eprintln!("skip: FS_FFMPEG/FS_FFPROBE unset");
+    };
+    let dir = tmpdir("part");
+    let clip = dir.join("a.ts");
+    make_mpeg_clip(&ff, &clip, 64, "0");
+    // FFmpeg reads from the keyframe at 2.64 s on.
+    let lines = "1\n00:00:02,700 --> 00:00:03,000\nends before it\n\n\
+                 2\n00:00:03,000 --> 00:00:04,000\nruns into it\n\n\
+                 3\n00:00:05,000 --> 00:00:09,000\nruns out of it\n\n\
+                 4\n00:00:08,000 --> 00:00:09,000\nstarts after it\n";
+    std::fs::write(dir.join("lines.srt"), lines).expect("lines");
+    let chapters = ";FFMETADATA1\n\
+                    [CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=5\ntitle=One\n\
+                    [CHAPTER]\nTIMEBASE=1/1\nSTART=5\nEND=10\ntitle=Two\n";
+    std::fs::write(dir.join("chapters.txt"), chapters).expect("chapters");
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let src = path("src.mkv");
+    #[rustfmt::skip]
+    ffmpeg(&ff, &[
+        "-i", &path("a.ts"), "-i", &path("lines.srt"), "-i", &path("chapters.txt"),
+        "-map", "0", "-map", "1", "-map_chapters", "2", "-c", "copy", &src,
+    ]);
+    let info = probe_info(&ff, &fp, Path::new(&src));
+    assert_eq!((info.subtitles.len(), info.chapters), (1, 2));
+
+    let (start_s, duration_s) = (3.32, 3.0);
+    let video = dir.join("rendered.mkv");
+    #[rustfmt::skip]
+    ffmpeg(&ff, &[
+        "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=3", "-c:v", "mpeg2video",
+        &path("rendered.mkv"),
+    ]);
+    for name in ["out.mkv", "out.mp4"] {
+        let out = dir.join(name);
+        run_mux(&ff, &video, &info, Some((start_s, duration_s)), &out);
+        let o = probe_info(&ff, &fp, &out);
+        assert!((o.duration_s - duration_s).abs() < 0.05, "{name}: {o:?}");
+        assert!(o.video.start_time.abs() < 0.001, "{name}: {o:?}");
+        assert_eq!(packets(&fp, &out, "v:0").len(), 75, "{name}");
+        assert!(o.audio[0].start_time < 0.05, "{name}: {o:?}");
+        assert_eq!(o.chapters, 2, "{name}");
+        // MP4 fills the gaps between lines with empty ones.
+        let mut lines = packets(&fp, &out, "s:0");
+        lines.retain(|(.., size)| *size > 2);
+        let from = mux::video_offset(&info) + start_s;
+        let expected = [(0.0, 4.0 - from), (5.0 - from, duration_s - 5.0 + from)];
+        assert_eq!(lines.len(), expected.len(), "{name}: {lines:?}");
+        for (is, (at, lasts)) in lines.iter().zip(expected) {
+            let off = (is.0 - at).abs().max((is.1 - lasts).abs());
+            assert!(off < 0.002, "{name}: {lines:?}, not {expected:?}");
+        }
+    }
+
+    // Reading a transport stream, FFmpeg starts its clock with the first
+    // stream that it reads: here the sound.
+    let clip = dir.join("late.ts");
+    make_mpeg_clip(&ff, &clip, 64, "0.7");
+    let info = probe_info(&ff, &fp, &clip);
+    let late = |o: &MediaInfo| o.audio[0].start_time - o.video.start_time;
+    assert!((late(&info) - 0.7).abs() < 0.03, "{info:?}");
+    for (name, trim, expected) in [
+        ("late.mkv", None, 0.7),
+        ("later.mkv", Some((0.4, duration_s)), 0.3),
+        ("last.mkv", Some((start_s, duration_s)), 0.0),
+    ] {
+        let out = dir.join(name);
+        run_mux(&ff, &video, &info, trim, &out);
+        let o = probe_info(&ff, &fp, &out);
+        assert!((late(&o) - expected).abs() < 0.05, "{name}: {o:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn hdr10_passthrough_through_rgb48_and_svtav1() {
     let Some((ff, fp)) = tools() else {
@@ -211,7 +431,7 @@ fn hdr10_passthrough_through_rgb48_and_svtav1() {
             src.to_str().expect("utf8"),
         ],
     );
-    let info = probe_info(&fp, &src);
+    let info = probe_info(&ff, &fp, &src);
     assert!(info.video.color.is_hdr() && info.video.color.bit_depth == 10);
 
     let plan = decode_plan(&info, Rational::new(25, 1), FrameFormat::Rgb48);
@@ -261,7 +481,7 @@ fn hdr10_passthrough_through_rgb48_and_svtav1() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let o = probe_info(&fp, &seg);
+    let o = probe_info(&ff, &fp, &seg);
     assert_eq!(o.video.codec, "av1");
     assert_eq!(
         o.video.color.transfer,
@@ -305,7 +525,7 @@ fn hdr10_static_metadata_survives_x265_bitstream() {
             src.to_str().expect("utf8"),
         ],
     );
-    let info = probe_info(&fp, &src);
+    let info = probe_info(&ff, &fp, &src);
     let mut color = info.video.color.clone();
     let md = MasteringDisplay {
         red: [34000, 16000],
@@ -384,7 +604,7 @@ fn hdr10_static_metadata_survives_x265_bitstream() {
     );
 
     // probe() reads the first frame's SEI side data for PQ sources.
-    let got = probe_info(&fp, &out);
+    let got = probe_info(&ff, &fp, &out);
     assert_eq!(got.video.codec, "hevc");
     assert_eq!(got.video.profile.as_deref(), Some("Main 10"));
     assert_eq!(

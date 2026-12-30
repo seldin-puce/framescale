@@ -29,7 +29,8 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::Notify;
 
 use fs_media::argv::Argv;
-use fs_media::{probe, rate};
+use fs_media::seek::{self, Video};
+use fs_media::{mux, probe, rate};
 use fs_types::media::{ColorProfile, MediaInfo};
 use fs_types::pipeline::Crop;
 use fs_types::{CompareInfo, CompareSide, JobId, Rational};
@@ -51,6 +52,9 @@ pub const MAX_WIDTH: u32 = 2560;
 const WAIT: Duration = Duration::from_secs(30);
 /// Native-resolution stills kept per side.
 const STILLS: usize = 4;
+/// Decoding starts this long before the requested time, so the frame on
+/// screen at that time is included even for low-frame-rate sources.
+const PREROLL_S: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameError {
@@ -118,6 +122,8 @@ struct Side {
     color: ColorProfile,
     /// First video frame's offset from the file's start time.
     v0: f64,
+    /// See [`seek::is_loose`].
+    loose: bool,
     /// Trim: the render's frame 0 is this far into the video.
     offset: f64,
     /// This side's frame grid: the output's rate, times the slow-motion
@@ -144,7 +150,8 @@ impl Side {
             input: input.to_path_buf(),
             stream: m.video.index,
             color: m.video.color.clone(),
-            v0: (m.video.start_time - m.start_time).max(0.0),
+            v0: mux::video_offset(m),
+            loose: seek::is_loose(&m.format),
             offset: 0.0,
             rate,
             crop: None,
@@ -154,6 +161,43 @@ impl Side {
             end: AtomicU64::new(u64::MAX),
             stills: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The FFmpeg command for the frames from `n` on.
+    async fn argv(
+        self: &Arc<Self>,
+        ffmpeg: &Path,
+        n: u64,
+        frames: u64,
+        size: Option<(u32, u32)>,
+        quality: u8,
+    ) -> Result<Argv, String> {
+        let at_s = self.v0 + self.offset + self.rate.frame_time(n);
+        let (side, ffmpeg) = (Arc::clone(self), ffmpeg.to_path_buf());
+        let find = move || {
+            Video {
+                input: &side.input,
+                stream_index: side.stream,
+                start_s: side.v0,
+                loose: side.loose,
+            }
+            .seek(&ffmpeg, at_s - PREROLL_S)
+        };
+        let seek = tokio::task::spawn_blocking(find)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(fs_media::argv::compare_frames(
+            &self.input,
+            self.stream,
+            &seek,
+            at_s,
+            frames,
+            self.rate,
+            self.crop.as_ref(),
+            size,
+            &self.color,
+            quality,
+        ))
     }
 
     /// Append a decoded frame once the window has room. `false` = this
@@ -201,9 +245,10 @@ pub struct CompareSession {
     sides: [Arc<Side>; 2],
 }
 
-async fn probe_async(ffprobe: &Path, input: &Path) -> Result<MediaInfo, String> {
-    let (fp, inp) = (ffprobe.to_path_buf(), input.to_path_buf());
-    tokio::task::spawn_blocking(move || probe::probe(&fp, &inp))
+async fn probe_async(ffmpeg: &Path, ffprobe: &Path, input: &Path) -> Result<MediaInfo, String> {
+    let (ff, fp) = (ffmpeg.to_path_buf(), ffprobe.to_path_buf());
+    let inp = input.to_path_buf();
+    tokio::task::spawn_blocking(move || probe::probe(&ff, &fp, &inp))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{}: {e}", input.display()))
@@ -329,8 +374,19 @@ async fn stream(
     Err(last_line(&err))
 }
 
-async fn produce(side: Arc<Side>, epoch: u64, ffmpeg: PathBuf, argv: Argv, l: Limits) {
-    let r = stream(&side, epoch, &ffmpeg, &argv, l).await;
+/// Decode `frames` display-sized frames from `n` on into the window.
+async fn produce(
+    side: Arc<Side>,
+    epoch: u64,
+    ffmpeg: PathBuf,
+    (n, frames): (u64, u64),
+    size: (u32, u32),
+    l: Limits,
+) {
+    let r = match side.argv(&ffmpeg, n, frames, Some(size), 3).await {
+        Ok(argv) => stream(&side, epoch, &ffmpeg, &argv, l).await,
+        Err(e) => Err(e),
+    };
     let mut w = lock(&side.win);
     if w.epoch != epoch {
         return;
@@ -359,8 +415,8 @@ impl CompareSession {
         max_width: u32,
     ) -> Result<Self, String> {
         let (src, out) = (
-            probe_async(ffprobe, source).await?,
-            probe_async(ffprobe, output).await?,
+            probe_async(ffmpeg, ffprobe, source).await?,
+            probe_async(ffmpeg, ffprobe, output).await?,
         );
         Self::new(
             ffmpeg,
@@ -379,7 +435,7 @@ impl CompareSession {
         source: &Path,
         max_width: u32,
     ) -> Result<Self, String> {
-        let src = probe_async(ffprobe, source).await?;
+        let src = probe_async(ffmpeg, ffprobe, source).await?;
         Self::new(
             ffmpeg,
             (source, &src),
@@ -470,20 +526,6 @@ impl CompareSession {
         }
     }
 
-    fn argv(&self, s: &Side, n: u64, frames: u64, size: Option<(u32, u32)>, quality: u8) -> Argv {
-        fs_media::argv::compare_frames(
-            &s.input,
-            s.stream,
-            s.v0 + s.offset + s.rate.frame_time(n),
-            frames,
-            s.rate,
-            s.crop.as_ref(),
-            size,
-            &s.color,
-            quality,
-        )
-    }
-
     fn restart(&self, s: &Arc<Side>, w: &mut Window, n: u64) {
         if let Some(t) = w.task.take() {
             t.abort(); // drops the child: kill_on_drop
@@ -496,12 +538,12 @@ impl CompareSession {
         w.running = true;
         w.error = None;
         let last = self.info.frames.min(s.end.load(Ordering::Relaxed));
-        let argv = self.argv(s, n, last.saturating_sub(n).max(1), Some(self.size), 3);
         w.task = Some(tokio::spawn(produce(
             Arc::clone(s),
             w.epoch,
             self.ffmpeg.clone(),
-            argv,
+            (n, last.saturating_sub(n).max(1)),
+            self.size,
             self.limits,
         )));
     }
@@ -560,7 +602,11 @@ impl CompareSession {
         if let Some((_, f)) = lock(&s.stills).iter().find(|(k, _)| *k == n) {
             return Ok(Arc::clone(f));
         }
-        let o = command(&self.ffmpeg, &self.argv(s, n, 1, None, 1))
+        let argv = s
+            .argv(&self.ffmpeg, n, 1, None, 1)
+            .await
+            .map_err(FrameError::Decode)?;
+        let o = command(&self.ffmpeg, &argv)
             .output()
             .await
             .map_err(|e| FrameError::Decode(e.to_string()))?;

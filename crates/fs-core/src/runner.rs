@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use fs_journal::Journal;
 use fs_media::encoders::{self, EncodeTarget, EncoderEnv};
+use fs_media::seek::{self, Seek, Video};
 use fs_media::{analyze, mux, plan, probe, rate};
 use fs_proc::{Ledger, TreeHandle};
 use fs_types::pipeline::{EncoderPreference, StageConfig};
@@ -226,11 +227,19 @@ fn scene_threshold(spec: &fs_types::JobSpec) -> Option<f32> {
     })
 }
 
-async fn probe_async(ffprobe: &Path, input: &Path) -> Result<MediaInfo, String> {
-    let (fp, inp) = (ffprobe.to_path_buf(), input.to_path_buf());
-    tokio::task::spawn_blocking(move || probe::probe(&fp, &inp))
+async fn blocking<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(run)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+async fn probe_async(svc: &Services, input: &Path) -> Result<MediaInfo, String> {
+    let (ff, fp) = (svc.ffmpeg.clone(), svc.ffprobe.clone());
+    let input = input.to_path_buf();
+    blocking(move || probe::probe(&ff, &fp, &input))
+        .await?
         .map_err(|e| e.to_string())
 }
 
@@ -276,7 +285,18 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
     let committed = ctx.journal(|j| j.segments(id))?.len();
     let stored = ctx.journal(|j| j.plan(id))?.filter(|_| committed > 0);
     let mut plan = match stored {
-        Some(p) => p,
+        Some(mut p) => {
+            // Versions before 0.2.6 didn't note that a seek can land late. (A
+            // trim made by them began late too: nothing here can fix that.)
+            if !p.decode.loose_seek && p.decode.frame_limit.is_none() {
+                let info = probe_async(ctx.svc, Path::new(&spec.input)).await?;
+                if seek::is_loose(&info.format) {
+                    p.decode.loose_seek = true;
+                    p.decode.seek_base_s = mux::video_offset(&info);
+                }
+            }
+            p
+        }
         None => {
             ctx.state(JobState::Analyzing, None);
             let (info, problem) =
@@ -296,19 +316,28 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             );
             let hw = plan::hw_decode_for(ctx.svc.device.as_ref(), ctx.svc.encoders.os);
             // A trimmed job analyzes just its part (frame 0 = the trim start).
-            let range = spec.trim.map(|t| {
-                (
-                    mux::video_offset(&info) + t.start_s.max(0.0),
-                    (t.end_s - t.start_s).max(0.0),
-                )
-            });
+            let range = match spec.trim {
+                Some(t) => {
+                    let (ffmpeg, info) = (ctx.svc.ffmpeg.clone(), info.clone());
+                    let start = move || -> Seek {
+                        let at_s = mux::video_offset(&info) + t.start_s.max(0.0);
+                        Video::new(Path::new(&info.path), &info).seek(&ffmpeg, at_s)
+                    };
+                    Some(
+                        blocking(start)
+                            .await?
+                            .lasting((t.end_s - t.start_s).max(0.0)),
+                    )
+                }
+                None => None,
+            };
             let argv = analyze::argv(
                 Path::new(&spec.input),
                 info.video.index,
                 &hw,
                 conform,
                 scene_threshold(&spec),
-                range,
+                range.as_ref(),
             );
             let (stdout, stderr) = match ctx.ffmpeg(&argv).await {
                 Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -321,7 +350,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                         &HwDecode::None,
                         conform,
                         scene_threshold(&spec),
-                        range,
+                        range.as_ref(),
                     );
                     match ctx.ffmpeg(&argv).await {
                         Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -370,8 +399,10 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
                 ..st
             };
             let mut decode = plan.decode.clone();
+            let (ffmpeg, from) = (ctx.svc.ffmpeg.clone(), decode.clone());
+            let seek = blocking(move || seek::to_frame(&ffmpeg, &from, 0)).await?;
             let mut result = match ctx
-                .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp))
+                .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp, &seek))
                 .await
             {
                 Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -380,7 +411,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
             if result.is_err() && decode.hw != HwDecode::None {
                 decode.hw = HwDecode::None;
                 result = match ctx
-                    .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp))
+                    .ffmpeg(&fs_media::argv::stabilize_detect(&decode, &tmp, &seek))
                     .await
                 {
                     Err(Cancelled) => return Ok(JobState::Cancelled),
@@ -509,7 +540,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
 
     // --- 5. mux + verify ----------------------------------------------------------------
     ctx.state(JobState::Muxing, None);
-    let info = probe_async(&ctx.svc.ffprobe, Path::new(&spec.input)).await?;
+    let info = probe_async(ctx.svc, Path::new(&spec.input)).await?;
 
     // --- 4a. HDR10: the metadata the hardware encoder couldn't write -------------------
     let mut hdr10_added = false;
@@ -613,7 +644,7 @@ async fn run_inner(ctx: &mut Ctx<'_>) -> Result<JobState, String> {
         }
         Ok(r) => r.map_err(|e| format!("mux failed: {e}"))?,
     };
-    let out_info = probe_async(&ctx.svc.ffprobe, &part).await?;
+    let out_info = probe_async(ctx.svc, &part).await?;
     // The whole source, a trimmed part of it, or either slowed down.
     let expected = match (span.trim, slow) {
         (None, None) => info.duration_s,

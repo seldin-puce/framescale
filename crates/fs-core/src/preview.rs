@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use fs_media::encoders::{EncoderEnv, Os};
+use fs_media::seek::{self, Video};
 use fs_media::{plan, probe, rate};
 use fs_types::media::{AnalysisReport, FieldOrder};
 use fs_types::pipeline::{
@@ -132,7 +133,11 @@ pub async fn render(
     let window = planned.total_frames.max(1);
     if let Some(st) = &planned.decode.stabilize {
         std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-        let argv = fs_media::argv::stabilize_detect(&planned.decode, st);
+        let (ffmpeg, decode) = (tools.ffmpeg.clone(), planned.decode.clone());
+        let seek = tokio::task::spawn_blocking(move || seek::to_frame(&ffmpeg, &decode, 0))
+            .await
+            .map_err(|e| e.to_string())?;
+        let argv = fs_media::argv::stabilize_detect(&planned.decode, st, &seek);
         let mut cmd = fs_proc::command(&tools.ffmpeg);
         cmd.args(argv.as_slice())
             .stdin(Stdio::null())
@@ -291,14 +296,21 @@ pub async fn thumbnail(
         return Ok(rel);
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let (fp, inp) = (ffprobe.to_path_buf(), input.to_path_buf());
-    let info = tokio::task::spawn_blocking(move || probe::probe(&fp, &inp))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    let at = (info.duration_s * 0.1).min(30.0);
+    let (ff, fp, inp) = (
+        ffmpeg.to_path_buf(),
+        ffprobe.to_path_buf(),
+        input.to_path_buf(),
+    );
+    let (video, seek) = tokio::task::spawn_blocking(move || {
+        let info = probe::probe(&ff, &fp, &inp).map_err(|e| e.to_string())?;
+        let at = (info.duration_s * 0.1).min(30.0);
+        let seek = Video::new(&inp, &info).seek(&ff, at);
+        Ok::<_, String>((info.video, seek))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let tmp = root.join(format!("{key}.tmp.jpg"));
-    let argv = fs_media::argv::thumbnail(input, info.video.index, at, &info.video.color, 320, &tmp);
+    let argv = fs_media::argv::thumbnail(input, video.index, &seek, &video.color, 320, &tmp);
     let mut cmd = fs_proc::command(ffmpeg);
     cmd.args(argv.as_slice())
         .stdin(Stdio::null())

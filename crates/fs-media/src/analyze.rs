@@ -8,18 +8,19 @@ use fs_types::media::{AnalysisReport, FieldOrder};
 use fs_types::worker::HwDecode;
 
 use crate::argv::{Argv, hwaccel_args};
+use crate::seek::Seek;
 
 /// `analysis_height` is the downscale before scdet (270 lines is plenty for
 /// cut detection, and it keeps the pass memory-bound rather than compute-bound).
-/// `range`: only this part of the file, as `(seek, duration)` seconds for
-/// input `-ss`/`-t` (a trimmed job: frame 0 is then the trim's first frame).
+/// `range`: only this part of the file (a trimmed job: frame 0 is then the
+/// trim's first frame).
 pub fn argv(
     input: &Path,
     stream_index: u32,
     hw: &HwDecode,
     conform_rate: Rational,
     scene_threshold: Option<f32>,
-    range: Option<(f64, f64)>,
+    range: Option<&Seek>,
 ) -> Argv {
     let mut a = Argv::new();
     // `info` level: idet/vfrdet/scdet report at info. `-progress` on stdout gives
@@ -27,20 +28,18 @@ pub fn argv(
     a.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]);
     a.args(["-progress", "pipe:1"]);
     a.args(hwaccel_args(hw));
-    if let Some((seek, duration)) = range {
-        if seek > 0.0 {
-            a.args(["-ss", &format!("{seek:.6}")]);
-        }
-        a.args(["-t", &format!("{duration:.6}")]);
+    if let Some(seek) = range {
+        seek.input(&mut a);
     }
     a.arg("-i").arg(input);
     a.args(["-map", &format!("0:{stream_index}")]);
-    let mut vf = vec![
+    let mut vf = range.map(Seek::filters).unwrap_or_default();
+    vf.extend([
         "idet".to_owned(),
         "vfrdet".to_owned(),
         "setpts=PTS-STARTPTS".to_owned(),
         format!("fps={conform_rate}:round=near"),
-    ];
+    ]);
     if let Some(t) = scene_threshold {
         vf.push("scale=-2:270:flags=fast_bilinear".into());
         vf.push(format!("scdet=threshold={t}"));
@@ -174,6 +173,31 @@ mod tests {
 [Parsed_scdet_5 @ 0x7f] lavfi.scd.score: 23.619, lavfi.scd.time: 4
 [Parsed_idet_0 @ 0x7f] Multi frame detection: TFF:    34 BFF:     0 Progressive:    82 Undetermined:     0
 [Parsed_vfrdet_1 @ 0x7f] VFR:0.826087 (95/20) min: 41 max: 84 avg: 53";
+
+    #[test]
+    fn a_trimmed_job_analyzes_its_part() {
+        let part = |loose| {
+            let input = Path::new("/in");
+            let video = crate::seek::Video {
+                input,
+                stream_index: 0,
+                start_s: 0.5,
+                loose,
+            };
+            let seek = video.seek(Path::new("/no/ffmpeg"), 1.5).lasting(3.0);
+            let rate = Rational::new(25, 1);
+            argv(input, 0, &HwDecode::None, rate, None, Some(&seek))
+        };
+        let a = part(false);
+        assert_eq!(a.value_of("-ss").as_deref(), Some("1.500000"));
+        assert_eq!(a.value_of("-t").as_deref(), Some("3.000000"));
+        assert!(a.value_of("-vf").expect("vf").starts_with("idet,"));
+        let a = part(true);
+        assert!(!a.contains("-ss") && !a.contains("-t"), "{a}");
+        let vf = a.value_of("-vf").expect("vf");
+        let cut = "setpts=PTS-STARTPTS,trim=start=0.999000:duration=3.000000,idet,";
+        assert!(vf.starts_with(cut), "{vf}");
+    }
 
     #[test]
     fn parses_captured_log() {

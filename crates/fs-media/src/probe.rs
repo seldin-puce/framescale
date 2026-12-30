@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::argv::{self, Argv};
 use crate::color::{self, RawColorTags};
+use crate::seek::{self, Seek};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
@@ -59,8 +60,8 @@ pub fn frame_side_data_argv(
     a
 }
 
-/// Run both probes (the second only when needed).
-pub fn probe(ffprobe: &Path, input: &Path) -> Result<MediaInfo, ProbeError> {
+/// Run the probes (all but the first only when needed).
+pub fn probe(ffmpeg: &Path, ffprobe: &Path, input: &Path) -> Result<MediaInfo, ProbeError> {
     let run = |a: Argv| -> Result<String, ProbeError> {
         let out = fs_proc::command(ffprobe).args(a.as_slice()).output()?;
         if !out.status.success() {
@@ -72,6 +73,13 @@ pub fn probe(ffprobe: &Path, input: &Path) -> Result<MediaInfo, ProbeError> {
     };
     let mut info = parse_streams(&run(streams_argv(input))?, &input.to_string_lossy())?;
     let video = &mut info.video;
+    if seek::is_loose(&info.format) {
+        // A recording can begin in the middle of a group of pictures. FFmpeg
+        // then gives the first packet's time, but no frame before the next
+        // keyframe.
+        let first = seek::first_frame_s(ffmpeg, input, video.index, &Seek::exact(0.0));
+        video.start_time += first.unwrap_or(0.0).max(0.0);
+    }
     if video.color.is_hdr() {
         let index = video.index;
         let frames = |intervals: &str, keyframes| {
@@ -167,6 +175,7 @@ pub fn parse_streams(json: &str, path: &str) -> Result<MediaInfo, ProbeError> {
                     "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub"
                 ),
                 codec,
+                start_time: num(st, "start_time"),
                 language: language(st),
             }
         })
@@ -362,7 +371,7 @@ fn apply_master(color: &mut ColorProfile, master: &MasterLight) {
     }
 }
 
-/// The first frame's time in `showinfo`'s log (see `argv::first_frame_probe`).
+/// The first frame's time in `showinfo`'s log (see `argv::first_frame`).
 pub fn showinfo_pts_time(stderr: &str) -> Option<f64> {
     stderr.lines().find_map(|l| {
         let (_, rest) = l.split_once("Parsed_showinfo")?.1.split_once("pts_time:")?;

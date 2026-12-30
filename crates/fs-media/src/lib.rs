@@ -17,5 +17,6 @@ pub mod plan;
 pub mod probe;
 pub mod progress;
 pub mod rate;
+pub mod seek;
 
 pub use argv::Argv;
