@@ -213,6 +213,25 @@ xattr -dr com.apple.quarantine "/Applications/FrameScale AI.app"
 <details>
 <summary><b>Linux</b></summary>
 
+The easiest way, on any distribution: paste this into a terminal. It installs
+the AppImage for your user, without a password, adds it to your app menu and
+opens it ([what it does](site/install.sh)):
+
+```sh
+wget -qO- https://framescale.org/install.sh | bash
+# or, if you don't have wget:
+curl -fsSL https://framescale.org/install.sh | bash
+```
+
+To remove it again:
+
+```sh
+rm ~/.local/bin/framescale ~/.local/share/applications/"FrameScale AI.desktop" \
+  ~/.local/share/icons/hicolor/*/apps/framescale.png
+```
+
+Or install by hand:
+
 ```sh
 # AppImage (any distribution)
 chmod +x FrameScale*.AppImage && ./FrameScale*.AppImage
@@ -223,6 +242,9 @@ sudo apt install ./FrameScale*.deb
 # Fedora / openSUSE
 sudo dnf install ./FrameScale*.rpm
 ```
+
+The `.deb` and `.rpm` can't be installed next to your distribution's own
+`ffmpeg` package yet. If you have that, use the AppImage.
 
 FrameScale needs a Vulkan driver: Mesa (`mesa-vulkan-drivers`) for AMD and
 Intel, or NVIDIA's proprietary driver.

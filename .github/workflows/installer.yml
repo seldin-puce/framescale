@@ -1,10 +1,10 @@
-name: macOS installer
+name: Installer
 
-# Runs site/install.sh (the `curl … | bash` installer) on a clean macOS
-# runner against the latest release, the way users run it, checks the app
-# lands in /Applications, and launches it to check its window comes on screen.
+# Runs site/install.sh (the `curl … | bash` installer) on clean macOS runners
+# and Linux systems against the latest release, the way users run it, checks
+# where the app lands, and launches it to check its window comes on screen.
 #
-# Before publishing a release, run the window check on its draft instead:
+# Before publishing a release, run the macOS window check on its draft instead:
 #   gh workflow run installer.yml -f tag=vX.Y.Z
 
 on:
@@ -19,6 +19,7 @@ on:
       - site/install.sh
       - .github/workflows/installer.yml
       - scripts/macos-window-check.sh
+      - scripts/linux-install-check.sh
 
 permissions:
   contents: read
@@ -57,6 +58,24 @@ jobs:
           name: window-diag-${{ matrix.os }}
           path: ${{ runner.temp }}/window-diag
           if-no-files-found: ignore
+
+  linux:
+    if: inputs.tag == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        # Containers, on a machine whose own AppArmor rules don't reach into them.
+        machine: [ubuntu-24.04]
+        system: ["ubuntu:22.04", "debian:latest", "fedora:latest", "opensuse/tumbleweed:latest", "archlinux:latest"]
+        # Ubuntu itself, with its AppArmor rules for FUSE mounts.
+        include:
+          - { machine: ubuntu-24.04, system: --here }
+          - { machine: ubuntu-26.04, system: --here }
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install through a pipe, and the window comes on screen
+        run: scripts/linux-install-check.sh "${{ matrix.system }}"
 
   draft:
     if: inputs.tag != ''

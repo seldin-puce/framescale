@@ -362,8 +362,13 @@
         </div>
         <div class="card">
           <h3>Linux</h3>
-          <p>64-bit, with a Vulkan driver (Mesa or NVIDIA).</p>
+          <p>64-bit, with a Vulkan driver (Mesa or NVIDIA). Easiest: open <b>Terminal</b>, paste this line and press <kbd>Enter</kbd>. It installs the app on any distribution, without a password, and opens it.</p>
+          <div class="cmd">
+            <code id="linux-cmd">wget -qO- https://framescale.org/install.sh | bash</code>
+            <button type="button" class="copy" data-copy="linux-cmd" aria-label="Copy the install command">Copy</button>
+          </div>
           <div class="files">
+            <span class="or">No wget? Use <code>curl -fsSL</code> instead of <code>wget -qO-</code>. Or download the app yourself</span>
             <a href="https://github.com/seldin-puce/framescale/releases/latest" data-asset="_amd64.AppImage">AppImage <small>any distro</small></a>
             <a href="https://github.com/seldin-puce/framescale/releases/latest" data-asset="_amd64.deb">.deb <small>Debian / Ubuntu</small></a>
             <a href="https://github.com/seldin-puce/framescale/releases/latest" data-asset=".x86_64.rpm">.rpm <small>Fedora / openSUSE</small></a>

@@ -161,11 +161,12 @@ jobs:
 
             **Downloads** are below: Windows `…_x64-setup.exe`, macOS `…_aarch64.dmg` (Apple Silicon) or `…_x64.dmg` (Intel), Linux `.AppImage`, `.deb` or `.rpm`.
 
-            **macOS:** the easiest install is one line in Terminal (no security prompt):
+            **macOS and Linux:** the easiest install is one line in a terminal:
             ```sh
             curl -fsSL https://framescale.org/install.sh | bash
             ```
-            The app isn't notarized yet, so a .dmg downloaded in the browser needs *System Settings → Privacy & Security → Open Anyway* on first launch.
+            On Linux it installs the AppImage for your user, without a password. If you don't have curl: `wget -qO- https://framescale.org/install.sh | bash`.
+            On macOS it avoids the security prompt: the app isn't notarized yet, so a .dmg downloaded in the browser needs *System Settings → Privacy & Security → Open Anyway* on first launch.
 
             **Windows:** the installer isn't code-signed yet. If SmartScreen says "Windows protected your PC", click *More info → Run anyway*.
 
