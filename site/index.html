@@ -41,7 +41,7 @@
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Video enhancement",
   "operatingSystem": "Windows 10, Windows 11, macOS 12+, Linux",
-  "softwareVersion": "0.2.6",
+  "softwareVersion": "0.2.7",
   "license": "https://www.gnu.org/licenses/gpl-3.0.html",
   "isAccessibleForFree": true,
   "offers": {
@@ -55,7 +55,8 @@
   "image": "https://framescale.org/og.png",
   "screenshot": "https://framescale.org/og.png",
   "featureList": [
-   "AI video upscaling 2×, 3× and 4×, or to 1080p, 1440p or 4K (Real-ESRGAN)",
+   "AI video upscaling 2×, 3× and 4×, or to 1080p, 1440p or 4K (2xLiveAction V1, Real-ESRGAN)",
+   "AI strength: mix the AI's result with a plain resize for natural faces",
    "AI video denoising (NAFNet, Real-CUGAN)",
    "Face restoration (CodeFormer)",
    "Frame interpolation to 60 fps and beyond, and slow motion (RIFE 4.25)",
@@ -63,7 +64,7 @@
    "Video stabilization (vid.stab)",
    "Trim, crop and black-bar detection",
    "Presets: Restore VHS, Make it 4K, Smooth 60 fps, Anime to 4K, Slow motion",
-   "Import your own ESRGAN and Compact upscaling models",
+   "Import your own ESRGAN, Compact and SPAN upscaling models",
    "HDR10 and HLG passthrough",
    "Hardware encoding: NVENC, AMF, Quick Sync, VAAPI, VideoToolbox",
    "Runs locally on NVIDIA, AMD, Intel and Apple GPUs"
@@ -107,7 +108,7 @@
     "name": "Can FrameScale AI upscale video to 4K?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "Yes. The Upscale stage enlarges video 2×, 3× or 4× with Real-ESRGAN models, or straight to 1080p, 1440p or 4K, for example 1080p to 4K or SD to Full HD and 4K. There are models for live action, anime and a fast general model with an adjustable noise-removal slider, and you can import your own ESRGAN or Compact model."
+     "text": "Yes. The Upscale stage enlarges video 2×, 3× or 4×, or straight to 1080p, 1440p or 4K, for example 1080p to 4K or SD to Full HD and 4K. The default model, 2xLiveAction V1, is made for film and live action. Real-ESRGAN models cover noisy footage, with an adjustable noise-removal slider, and anime. You can also import your own ESRGAN, Compact or SPAN model."
     }
    },
    {
@@ -200,7 +201,7 @@
       </div>
       <p class="meta">Windows · macOS · Linux &nbsp;—&nbsp; NVIDIA · AMD · Intel · Apple Silicon &nbsp;—&nbsp; GPL-3.0</p>
       <div class="pills">
-        <span class="pill">Real-ESRGAN</span><span class="pill">NAFNet</span><span class="pill">Real-CUGAN</span>
+        <span class="pill">2xLiveAction</span><span class="pill">Real-ESRGAN</span><span class="pill">NAFNet</span><span class="pill">Real-CUGAN</span>
         <span class="pill">CodeFormer</span><span class="pill">RIFE 4.25</span><span class="pill">HDR10 · HLG</span><span class="pill">AV1 · HEVC 10-bit</span>
       </div>
       <figure class="ba-wrap">
@@ -226,7 +227,7 @@
         <div class="step"><div class="n">01</div><h3>Deinterlace</h3><p>Motion-adaptive BWDIF for old TV and camcorder footage.</p></div>
         <div class="step"><div class="n">02</div><h3>Stabilize</h3><p>Smooths out camera shake with vid.stab. Light, medium or strong.</p></div>
         <div class="step"><div class="n">03</div><h3>Denoise</h3><p>NAFNet for camera noise, Real-CUGAN for anime. Four strengths.</p></div>
-        <div class="step"><div class="n">04</div><h3>Upscale</h3><p>×2, ×3, ×4 or straight to 4K with Real-ESRGAN, with a noise-removal slider.</p></div>
+        <div class="step"><div class="n">04</div><h3>Upscale</h3><p>×2, ×3, ×4 or straight to 4K with 2xLiveAction or Real-ESRGAN. AI strength keeps faces natural.</p></div>
         <div class="step"><div class="n">05</div><h3>Face Fix</h3><p>Detects faces and restores them with CodeFormer.</p></div>
         <div class="step"><div class="n">06</div><h3>Interpolate</h3><p>To 60 fps, ×2–×4 or slow motion with RIFE, aware of scene cuts.</p></div>
       </div>
@@ -270,7 +271,7 @@
         <div class="card">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg></div>
           <h3>Bring your own models</h3>
-          <p>Import ESRGAN or Compact upscalers (.pth or .safetensors), such as many on OpenModelDB. They're converted on your computer, and nothing in the file runs.</p>
+          <p>Import ESRGAN, Compact or SPAN upscalers (.pth or .safetensors), such as many on OpenModelDB. They're converted on your computer, and nothing in the file runs.</p>
         </div>
       </div>
     </div>
@@ -292,19 +293,21 @@
   <section id="models">
     <div class="wrap">
       <div class="eyebrow">Models</div>
-      <h2>Proven open models, bundled and verified</h2>
-      <p class="sub">Every model ships with the app and is pinned by SHA-256. Models without an official ncnn export are converted from the authors' own weights at build time, and checked against their reference output.</p>
+      <h2>Proven models, pinned and verified</h2>
+      <p class="sub">Every model is pinned by SHA-256. All ship with the app except 2xLiveAction V1 and CodeFormer, which are free for non-commercial use only: the app asks before it downloads them. Models without an official ncnn export are converted from the authors' own weights, and checked against their reference output.</p>
       <div class="table-wrap">
         <table class="table">
           <thead><tr><th>Stage</th><th>Model</th><th>License</th></tr></thead>
           <tbody>
             <tr><td>Denoise</td><td>NAFNet SIDD (camera noise) · Real-CUGAN SE / Pro (anime)</td><td>MIT</td></tr>
-            <tr><td>Upscale</td><td>Real-ESRGAN x4plus, x4plus-anime, AnimeVideo-v3, General v3</td><td>BSD-3-Clause</td></tr>
+            <tr><td>Upscale</td><td><a href="https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN">2xLiveActionV1</a> by jcj83429 (default)</td><td>CC BY-NC-SA 4.0 (non-commercial)</td></tr>
+            <tr><td>Upscale</td><td>Real-ESRGAN General v3, x4plus, x2plus, x4plus-anime, AnimeVideo-v3</td><td>BSD-3-Clause</td></tr>
             <tr><td>Face Fix</td><td>YuNet detector · CodeFormer</td><td>MIT · S-Lab (non-commercial)</td></tr>
             <tr><td>Interpolate</td><td>RIFE 4.25, 4.26, 4.22 lite, 4.6</td><td>MIT</td></tr>
           </tbody>
         </table>
       </div>
+      <p class="note">For paid work, use the included Real-ESRGAN models and leave Face Fix off.</p>
     </div>
   </section>
 
@@ -317,15 +320,17 @@
         <table class="table">
           <thead><tr><th>Workload</th><th>Speed</th></tr></thead>
           <tbody>
-            <tr><td>Real-ESRGAN General v3 ×4, 960×540 → 4K</td><td class="num">13.5 fps</td></tr>
-            <tr><td>Real-ESR AnimeVideo-v3 ×2, 1080p → 4K</td><td class="num">10.9 fps</td></tr>
-            <tr><td>NAFNet denoise, 720×576 / 1080p</td><td class="num">26.8 / 7.1 fps</td></tr>
-            <tr><td>RIFE 4.25 interpolation, 1080p</td><td class="num">14.1 fps</td></tr>
+            <tr><td>2xLiveAction V1 ×2, 1080p → 4K</td><td class="num">11.6 fps</td></tr>
+            <tr><td>Real-ESRGAN General v3 ×2, 1080p → 4K</td><td class="num">6.9 fps</td></tr>
+            <tr><td>Real-ESRGAN General v3 ×4, 960×540 → 4K</td><td class="num">16.4 fps</td></tr>
+            <tr><td>Real-ESR AnimeVideo-v3 ×2, 1080p → 4K</td><td class="num">11.8 fps</td></tr>
+            <tr><td>NAFNet denoise, 720×576 / 1080p</td><td class="num">28.2 / 7.5 fps</td></tr>
+            <tr><td>RIFE 4.25 interpolation, 1080p</td><td class="num">15.1 fps</td></tr>
             <tr><td>CodeFormer face restoration</td><td class="num">≈0.2 s / face</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="note">AMD Radeon RX 9070 XT, Linux, Mesa 26.2. Inference only, excluding decode and encode.</p>
+      <p class="note">AMD Radeon RX 9070 XT, Linux, Mesa 26.3. Inference only, excluding decode and encode.</p>
     </div>
   </section>
 
@@ -419,7 +424,7 @@ pnpm build</pre>
         </details>
         <details>
           <summary>Can FrameScale AI upscale video to 4K?</summary>
-          <p>Yes. The Upscale stage enlarges video 2×, 3× or 4× with Real-ESRGAN models, or straight to 1080p, 1440p or 4K, for example 1080p to 4K or SD to Full HD and 4K. There are models for live action, anime and a fast general model with an adjustable noise-removal slider, and you can import your own ESRGAN or Compact model.</p>
+          <p>Yes. The Upscale stage enlarges video 2×, 3× or 4×, or straight to 1080p, 1440p or 4K, for example 1080p to 4K or SD to Full HD and 4K. The default model, 2xLiveAction V1, is made for film and live action. Real-ESRGAN models cover noisy footage, with an adjustable noise-removal slider, and anime. You can also import your own ESRGAN, Compact or SPAN model.</p>
         </details>
         <details>
           <summary>Can it restore old VHS, DVD or camcorder footage?</summary>
