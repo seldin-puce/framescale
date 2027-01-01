@@ -598,6 +598,9 @@ bindings are macOS-only dependencies, so the feature is a no-op elsewhere).
   denoise (0.5), plus Deinterlace (FFmpeg). Anything else returns
   `Unsupported`. Selection then falls back to ncnn and only logs it (not a
   UI warning, since it's expected).
+  The default upscaler since 0.2.7, 2xLiveAction V1, has no Core ML version
+  (the app downloads and converts it itself), so default renders on a Mac run
+  on ncnn through MoltenVK.
 - **Fixed tile**: the model's shape is fixed (the Neural Engine needs it), so
   the controller's tile size is ignored. Edge tiles are padded up by
   repeating their last row and column, and their output is cropped.

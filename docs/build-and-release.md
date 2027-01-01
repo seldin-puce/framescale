@@ -47,7 +47,7 @@ On Linux they have the app's name (`tauri.linux.conf.json`), because the `.deb` 
 
 ## Models
 
-`cargo xtask models` downloads and verifies every model in `third_party/manifest.toml`. Bundled models go to `apps/desktop/src-tauri/resources/models/`, and on-demand ones (CodeFormer, which the app downloads itself on first use) go to `target/ondemand-models/` for tests and tools.
+`cargo xtask models` downloads and verifies every model in `third_party/manifest.toml`. Bundled models go to `apps/desktop/src-tauri/resources/models/`, and on-demand ones (CodeFormer and 2xLiveActionV1, which the app downloads itself on first use) go to `target/ondemand-models/` for tests and tools.
 
 `--bundled-only` skips the on-demand models. Use it for builds that can't download those files and don't run the tests that need them, such as a Flatpak. The app is the same either way.
 

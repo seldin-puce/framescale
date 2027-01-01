@@ -48,6 +48,8 @@ export interface StageState {
   size: SizePreset | null;
   /** Upscale with Real-ESRGAN General v3: noise removal 0–1 (blends its two checkpoints). */
   denoise: number;
+  /** Upscale: share of the AI's result 0–1; the rest is a plain Lanczos resize. */
+  aiStrength: number;
   strength: 0 | 1 | 2 | 3;
   fidelity: number;
   factor: 2 | 3 | 4;
@@ -59,7 +61,6 @@ export interface StageState {
   sendField: boolean;
 }
 
-/** Stages the inference engine doesn't run yet: shown, but not selectable. */
 /** Stages shown but not runnable yet (none right now). */
 export const COMING_SOON: ReadonlySet<StageKind> = new Set<StageKind>();
 
@@ -87,6 +88,7 @@ export const MODELS: Record<StageKind, { id: string; label: string }[]> = {
     { id: "realcugan-pro", label: "Real-CUGAN Pro (finer detail)" },
   ],
   upscale: [
+    { id: "liveaction-v1", label: "2xLiveAction V1 (live action, keeps grain)" },
     { id: "realesr-general-x4v3", label: "Real-ESRGAN General v3 (live action, fast)" },
     // ×2 runs RealESRGAN_x2plus, ×3/×4 run x4plus (fs-engine resolve_sr).
     { id: "realesrgan-x4plus", label: "Real-ESRGAN x4+/x2+ (live action, slow)" },
@@ -104,8 +106,12 @@ export const MODELS: Record<StageKind, { id: string; label: string }[]> = {
 
 /** On-demand model id of Face Fix's CodeFormer (third_party/manifest.toml). */
 export const FACE_MODEL = "codeformer";
+/** The default upscaler, for film and live action (SPAN, ×2). On demand too. */
+export const FILM_MODEL = "liveaction-v1";
+/** Models that aren't in the installer: downloaded after the user agrees to their license. */
+export type OnDemandModel = typeof FACE_MODEL | typeof FILM_MODEL;
 
-export interface FaceModelState {
+export interface DownloadState {
   /** Null until the first check. */
   status: ModelStatus | null;
   /** Set while downloading. */
@@ -119,6 +125,7 @@ export const defaults = (enabled: boolean, model: string): StageState => ({
   scale: 2,
   size: null,
   denoise: 0.5,
+  aiStrength: 1,
   strength: 1,
   fidelity: 0.7,
   factor: 2,
@@ -133,7 +140,8 @@ export const DEFAULT_STAGES: Record<StageKind, StageState> = {
   deinterlace: defaults(false, "bwdif"),
   stabilize: defaults(false, "vidstab"),
   denoise: defaults(false, "nafnet-sidd"),
-  upscale: defaults(true, GENERAL_V3),
+  // Not in the installer: the first render asks (`waitingRender`).
+  upscale: defaults(true, FILM_MODEL),
   faceFix: defaults(false, "codeformer"),
   interpolate: defaults(false, "rife-v4.25"),
 };
@@ -156,7 +164,13 @@ export function toStageConfigs(stages: Record<StageKind, StageState>): StageConf
         out.push({ kind, model, strength: s.strength });
         break;
       case "upscale":
-        out.push({ kind, model, scale: s.scale, denoise: s.model === GENERAL_V3 ? s.denoise : null });
+        out.push({
+          kind,
+          model,
+          scale: s.scale,
+          denoise: s.model === GENERAL_V3 ? s.denoise : null,
+          ...(s.aiStrength < 1 ? { aiStrength: s.aiStrength } : {}),
+        });
         break;
       case "faceFix":
         out.push({ kind, model, fidelity: s.fidelity });
@@ -268,6 +282,13 @@ export interface PreviewState {
   run: PreviewRun | null;
 }
 
+/** What the user asked to render while the chosen upscaler isn't downloaded. */
+export type WaitingRender = { kind: "preview"; atS: number } | { kind: "queue" };
+
+/** Does a render have to wait for the upscaler's download? */
+export const needsUpscaler = (s: Pick<AppStore, "stages" | "onDemand">) =>
+  s.stages.upscale.enabled && s.stages.upscale.model === FILM_MODEL && s.onDemand[FILM_MODEL].status?.installed === false;
+
 let previewToken = 0;
 
 const OUTPUT_DIR_KEY = "framescale.outputDir";
@@ -318,8 +339,10 @@ interface AppStore {
   autoplay: JobId | null;
   toast: { kind: "error" | "info"; message: string } | null;
   preview: PreviewState;
-  /** CodeFormer (Face Fix) isn't in the installer: downloaded on first use. */
-  faceModel: FaceModelState;
+  /** CodeFormer and 2xLiveAction aren't in the installer: downloaded on first use. */
+  onDemand: Record<OnDemandModel, DownloadState>;
+  /** Asking to download the upscaler, or to use another, before this render. */
+  waitingRender: WaitingRender | null;
   /** The preview marker's time in the selected clip, seconds. */
   marker: number;
   /** Upscaling models the user imported. */
@@ -344,8 +367,12 @@ interface AppStore {
   /** The stage's on/off switch. Face Fix needs CodeFormer downloaded first. */
   toggleStage(kind: StageKind): void;
   selectStage(kind: StageKind): void;
-  downloadFaceModel(): Promise<void>;
-  cancelFaceModelDownload(): void;
+  downloadModel(id: OnDemandModel): Promise<void>;
+  cancelModelDownload(): void;
+  /** Upscale with the bundled General v3 instead of the model to download. */
+  useGeneralV3(): void;
+  /** Forget the render that waits for the upscaler. */
+  dropWaitingRender(): void;
   setOutput(patch: Partial<OutputState>): void;
   applyPreset(p: Preset): void;
   savePreset(name: string): void;
@@ -414,6 +441,7 @@ export function sanitizeStage(kind: StageKind, raw: Partial<StageState> | undefi
     scale: oneOf(r.scale, [2, 3, 4] as const, d.scale),
     size: oneOf(r.size, ["1080p", "1440p", "4k", null] as const, d.size),
     denoise: within(r.denoise, 0, 1, d.denoise),
+    aiStrength: within(r.aiStrength, 0, 1, d.aiStrength),
     strength: oneOf(r.strength, [0, 1, 2, 3] as const, d.strength),
     fidelity: within(r.fidelity, 0, 1, d.fidelity),
     factor: oneOf(r.factor, [2, 3, 4] as const, d.factor),
@@ -460,6 +488,14 @@ function saveSettings(s: Pick<AppStore, "stages" | "selectedStage" | "output" | 
   }
 }
 
+const noDownload: DownloadState = { status: null, progress: null, error: null };
+
+/** `onDemand` with one model's state patched. */
+const withDownload = (s: Pick<AppStore, "onDemand">, id: OnDemandModel, patch: Partial<DownloadState>) => ({
+  ...s.onDemand,
+  [id]: { ...s.onDemand[id], ...patch },
+});
+
 export const useApp = create<AppStore>()((set, get) => ({
   hardware: null,
   drafts: [],
@@ -482,7 +518,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   autoplay: null,
   toast: null,
   preview: { status: "idle", path: null, result: null, error: null, refining: false, run: null },
-  faceModel: { status: null, progress: null, error: null },
+  onDemand: { [FACE_MODEL]: noDownload, [FILM_MODEL]: noDownload },
+  waitingRender: null,
   marker: 0,
   customModels: [],
   importing: null,
@@ -502,6 +539,10 @@ export const useApp = create<AppStore>()((set, get) => ({
   async renderPreview(atS) {
     const src = get().selectedSource();
     if (!src) return;
+    if (needsUpscaler(get())) {
+      set({ waitingRender: { kind: "preview", atS } });
+      return;
+    }
     // Heavy models take ~1 s/frame, so 2 s of video can take tens of seconds.
     // Show one frame almost immediately, then swap in the full clip.
     const token = ++previewToken;
@@ -568,11 +609,15 @@ export const useApp = create<AppStore>()((set, get) => ({
       .modelStatus(FACE_MODEL)
       .then((status) =>
         set((s) => ({
-          faceModel: { ...s.faceModel, status },
+          onDemand: withDownload(s, FACE_MODEL, { status }),
           // Saved settings may have Face Fix on while CodeFormer is gone.
           stages: !status.installed && s.stages.faceFix.enabled ? { ...s.stages, faceFix: { ...s.stages.faceFix, enabled: false } } : s.stages,
         })),
       )
+      .catch(() => {});
+    void backend
+      .modelStatus(FILM_MODEL)
+      .then((status) => set((s) => ({ onDemand: withDownload(s, FILM_MODEL, { status }) })))
       .catch(() => {});
     void backend
       .listCustomModels()
@@ -581,7 +626,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           // A saved setting may name an imported model that was removed.
           const up = s.stages.upscale;
           const gone = up.model.startsWith(CUSTOM_PREFIX) && !customModels.some((m) => m.id === up.model);
-          return { customModels, stages: gone ? { ...s.stages, upscale: { ...up, model: GENERAL_V3 } } : s.stages };
+          return { customModels, stages: gone ? { ...s.stages, upscale: { ...up, model: DEFAULT_STAGES.upscale.model } } : s.stages };
         }),
       )
       .catch(() => {});
@@ -641,6 +686,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     const { drafts, stages, output } = get();
     const ready = drafts.filter((d) => d.info);
     if (!ready.length) return;
+    if (needsUpscaler(get())) {
+      set({ waitingRender: { kind: "queue" } });
+      return;
+    }
     const pipeline = toPipeline(stages);
     const tag = outputTag(stages);
     const specs: JobSpec[] = ready.map((d) => ({
@@ -675,32 +724,39 @@ export const useApp = create<AppStore>()((set, get) => ({
   toggleStage: (kind) => {
     const s = get().stages[kind];
     // Face Fix without CodeFormer: show its download panel instead.
-    if (kind === "faceFix" && !s.enabled && !get().faceModel.status?.installed) {
+    if (kind === "faceFix" && !s.enabled && !get().onDemand[FACE_MODEL].status?.installed) {
       set({ selectedStage: kind });
       return;
     }
     get().setStage(kind, { enabled: !s.enabled });
   },
 
-  async downloadFaceModel() {
-    if (get().faceModel.progress) return;
-    const start: DownloadProgress = { done: 0, total: get().faceModel.status?.bytes ?? 0 };
-    set((s) => ({ faceModel: { ...s.faceModel, progress: start, error: null } }));
+  async downloadModel(id) {
+    if (get().onDemand[id].progress) return;
+    const start: DownloadProgress = { done: 0, total: get().onDemand[id].status?.bytes ?? 0 };
+    set((s) => ({ onDemand: withDownload(s, id, { progress: start, error: null }) }));
     try {
-      await backend.downloadModel(FACE_MODEL, (progress) => set((s) => ({ faceModel: { ...s.faceModel, progress } })));
-      const status = await backend.modelStatus(FACE_MODEL);
+      await backend.downloadModel(id, (progress) => set((s) => ({ onDemand: withDownload(s, id, { progress }) })));
+      const status = await backend.modelStatus(id);
       set((s) => ({
-        faceModel: { status, progress: null, error: null },
-        stages: status.installed ? { ...s.stages, faceFix: { ...s.stages.faceFix, enabled: true } } : s.stages,
+        onDemand: withDownload(s, id, { status, progress: null, error: null }),
+        // Face Fix waited for its model; the film model is already chosen.
+        stages: id === FACE_MODEL && status.installed ? { ...s.stages, faceFix: { ...s.stages.faceFix, enabled: true } } : s.stages,
       }));
+      continueRender();
     } catch (e) {
       const cancelled = isCmdError(e) && e.code === "cancelled";
       const message = isCmdError(e) ? e.message : String(e);
-      set((s) => ({ faceModel: { ...s.faceModel, progress: null, error: cancelled ? null : message } }));
+      set((s) => ({ onDemand: withDownload(s, id, { progress: null, error: cancelled ? null : message }) }));
     }
   },
 
-  cancelFaceModelDownload: () => void backend.cancelModelDownload(),
+  cancelModelDownload: () => void backend.cancelModelDownload(),
+  useGeneralV3() {
+    get().setStage("upscale", { model: GENERAL_V3 });
+    continueRender();
+  },
+  dropWaitingRender: () => set({ waitingRender: null }),
 
   applyPreset(p) {
     set((s) => {
@@ -709,7 +765,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         const patch = p.stages[kind];
         let next: StageState = { ...stages[kind], enabled: false, ...patch };
         // Never switch on what this computer can't run yet.
-        if (kind === "faceFix" && next.enabled && !s.faceModel.status?.installed) next = { ...next, enabled: false };
+        if (kind === "faceFix" && next.enabled && !s.onDemand[FACE_MODEL].status?.installed) next = { ...next, enabled: false };
         if (kind === "stabilize" && next.enabled && s.capabilities && !s.capabilities.stabilize) next = { ...next, enabled: false };
         if (next.model.startsWith(CUSTOM_PREFIX) && !s.customModels.some((m) => m.id === next.model)) next = { ...next, model: DEFAULT_STAGES[kind].model };
         stages[kind] = next;
@@ -755,7 +811,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       await backend.removeCustomModel(id);
       set((s) => ({
         customModels: s.customModels.filter((m) => m.id !== id),
-        stages: s.stages.upscale.model === id ? { ...s.stages, upscale: { ...s.stages.upscale, model: GENERAL_V3 } } : s.stages,
+        stages: s.stages.upscale.model === id ? { ...s.stages, upscale: { ...s.stages.upscale, model: DEFAULT_STAGES.upscale.model } } : s.stages,
       }));
     } catch (e) {
       get().fail(e);
@@ -964,6 +1020,15 @@ useApp.subscribe((s, prev) => {
     saveSettings(s);
   }
 });
+
+/** Start the render that waited for its upscaler, once nothing is missing. */
+function continueRender() {
+  const s = useApp.getState();
+  const waiting = s.waitingRender;
+  if (!waiting || needsUpscaler(s)) return;
+  s.dropWaitingRender();
+  void (waiting.kind === "preview" ? s.renderPreview(waiting.atS) : s.renderAll());
+}
 
 /** Rendering this long (ms) before a stop asks for confirmation. */
 const STOP_CONFIRM_AFTER_MS = 60_000;

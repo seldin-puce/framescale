@@ -44,10 +44,23 @@ own licenses apply to those components. This file ships inside the application b
 | RIFE 4.6, 4.22 lite, 4.25, 4.26 | MIT, © 2021 hzwer (weights); ncnn conversions MIT, © 2020 nihui | https://github.com/hzwer/Practical-RIFE / nihui/rife-ncnn-vulkan / TNTwise/rife-ncnn-vulkan (commit `13338e3`) |
 | YuNet face detector (2023mar), ncnn conversion | MIT, © 2020 Shiqi Yu | https://github.com/opencv/opencv_zoo / huggingface.co/lightcella/face-pipeline-ncnn |
 | CodeFormer (face restoration), ncnn conversion | **S-Lab License 1.0: non-commercial use only**, © 2022 S-Lab | https://github.com/sczhou/CodeFormer (weights) / https://github.com/FeiGeChuanShu/CodeFormer-ncnn (ncnn conversion, commit `cfe0fe2`) |
+| 2xLiveActionV1 (default upscaler, SPAN architecture) | **CC BY-NC-SA 4.0: non-commercial use only**, by jcj83429 | https://github.com/jcj83429/upscaling (commit `f73a3a0`) |
+
+### 2xLiveActionV1 is for non-commercial use only
+
+Like CodeFormer (below), it is **not part of the installers**, although it is
+the app's default upscaler. Before the first render that needs it, the app
+shows the license and asks: if the user agrees, it downloads the author's
+checkpoint and README from the original repository, pinned by URL and SHA-256 in
+`third_party/manifest.toml`, into its data folder
+(`models/liveaction-v1/`). There the app converts the checkpoint to ncnn's file
+format; the weights' values don't change, apart from adding up the parts of
+each convolution that training keeps separate. License:
+https://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ### CodeFormer is for non-commercial use only
 
-CodeFormer is the one component that is not freely licensed, so it is **not
+CodeFormer isn't freely licensed either, so it is **not
 part of the installers**. When the user first turns Face Fix on, the app shows
 this license and, if they agree, downloads the weights (the ncnn conversion)
 from their original repositories, pinned by URL and SHA-256 in

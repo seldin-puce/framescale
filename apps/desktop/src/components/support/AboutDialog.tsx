@@ -1,11 +1,54 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { CircleArrowUp, CodeXml, Coffee, Heart, LoaderCircle, Scale, X } from "lucide-react";
+import { CircleArrowUp, CodeXml, Coffee, Heart, LoaderCircle, Scale, Sparkles, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { backend } from "@/ipc";
 import { LINKS, hasDonationLinks } from "@/lib/links";
 import { useApp } from "@/stores/app";
 
 const VERSION = "0.2.6";
+
+/** Who made the other AI models. THIRD_PARTY_NOTICES has every license. */
+const MODELS = [
+  { name: "Real-ESRGAN", by: "Xintao Wang", href: "https://github.com/xinntao/Real-ESRGAN" },
+  { name: "Real-CUGAN", by: "bilibili", href: "https://github.com/bilibili/ailab" },
+  { name: "NAFNet", by: "Megvii Research", href: "https://github.com/megvii-research/NAFNet" },
+  { name: "RIFE", by: "hzwer", href: "https://github.com/hzwer/Practical-RIFE" },
+  { name: "CodeFormer", by: "S-Lab", href: LINKS.codeformer },
+  { name: "YuNet", by: "Shiqi Yu", href: "https://github.com/opencv/opencv_zoo" },
+];
+
+function TextLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={() => void backend.openExternal(href)} className="text-accent hover:text-accent-hover">
+      {children}
+    </button>
+  );
+}
+
+/** The people behind the models, the default upscaler's first. */
+function Credits() {
+  return (
+    <div className="mt-4 rounded-md bg-black/20 p-3 text-[11px] leading-relaxed text-fg-muted ring-1 ring-border">
+      <p className="mb-1.5 flex items-center gap-1.5 text-xs text-fg">
+        <Sparkles className="size-3.5 text-accent" /> Credits
+      </p>
+      <p>
+        The default upscaler, <TextLink href={LINKS.liveAction}>2xLiveAction V1</TextLink>, is the work of <b className="text-fg">jcj83429</b> (CC
+        BY-NC-SA 4.0, for non-commercial use).
+      </p>
+      <p className="mt-1.5">
+        The other AI models:{" "}
+        {MODELS.map((m, i) => (
+          <span key={m.name}>
+            {i > 0 && ", "}
+            <TextLink href={m.href}>{m.name}</TextLink> by {m.by}
+          </span>
+        ))}
+        .
+      </p>
+    </div>
+  );
+}
 
 /** Manual check, and the daily automatic one (off unless the user turned it on). */
 function Updates() {
@@ -93,7 +136,7 @@ export function AboutDialog() {
             </Dialog.Overlay>
             <Dialog.Content asChild forceMount aria-describedby={undefined}>
               <motion.div
-                className="fixed top-1/2 left-1/2 z-50 w-[420px] max-w-[calc(100vw-32px)] rounded-lg border border-border-strong bg-surface p-5 shadow-2xl shadow-black/60"
+                className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-32px)] w-[420px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-lg border border-border-strong bg-surface p-5 shadow-2xl shadow-black/60"
                 initial={{ opacity: 0, scale: 0.97, x: "-50%", y: "-48%" }}
                 animate={{ opacity: 1, scale: 1, x: "-50%", y: "-50%" }}
                 exit={{ opacity: 0, scale: 0.97, x: "-50%", y: "-48%" }}
@@ -140,6 +183,8 @@ export function AboutDialog() {
                     </div>
                   </div>
                 )}
+
+                <Credits />
 
                 <div className="mt-4 flex items-start gap-2 text-[11px] leading-relaxed text-fg-subtle">
                   <Scale className="mt-0.5 size-3.5 shrink-0" />

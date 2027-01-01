@@ -9,7 +9,7 @@ export const STAGE_META: Record<StageKind, { label: string; icon: typeof Layers;
   deinterlace: { label: "Deinterlace", icon: Layers, hint: "BWDIF" },
   stabilize: { label: "Stabilize", icon: Focus, hint: "vid.stab" },
   denoise: { label: "Denoise", icon: Waves, hint: "NAFNet · Real-CUGAN" },
-  upscale: { label: "Upscale", icon: ImageUpscale, hint: "Real-ESRGAN" },
+  upscale: { label: "Upscale", icon: ImageUpscale, hint: "2xLiveAction · Real-ESRGAN" },
   faceFix: { label: "Face Fix", icon: ScanFace, hint: "CodeFormer" },
   interpolate: { label: "Interpolate", icon: Blend, hint: "RIFE" },
 };
@@ -18,7 +18,7 @@ export const STAGE_META: Record<StageKind, { label: string; icon: typeof Layers;
 function detailOf(kind: StageKind, s: StageState): string {
   switch (kind) {
     case "upscale":
-      return s.size ? SIZE_PRESETS[s.size].label : `×${s.scale}`;
+      return (s.size ? SIZE_PRESETS[s.size].label : `×${s.scale}`) + (s.aiStrength < 1 ? ` · ${Math.round(s.aiStrength * 100)}%` : "");
     case "interpolate":
       return s.rateMode === "fps" ? `${s.fps} fps` : s.rateMode === "slow" ? `${s.slow}× slow` : `×${s.factor}`;
     case "denoise":

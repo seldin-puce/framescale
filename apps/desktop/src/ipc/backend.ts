@@ -112,7 +112,7 @@ export interface Backend {
   ): Promise<PreviewResult>;
   /** Stop the running preview; its promise rejects with code "cancelled". */
   cancelPreview(): Promise<void>;
-  /** A model downloaded on first use (CodeFormer): installed?, size, license. */
+  /** A model downloaded on first use (CodeFormer, 2xLiveAction): installed?, size, license. */
   modelStatus(id: string): Promise<ModelStatus>;
   /** Download it (the user agreed); rejects with code "cancelled" when stopped. */
   downloadModel(id: string, onProgress?: (p: DownloadProgress) => void): Promise<void>;

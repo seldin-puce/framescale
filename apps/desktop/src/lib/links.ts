@@ -12,6 +12,8 @@ export const LINKS = {
   kofi: "https://ko-fi.com/A4P429YUDG",
   /** CodeFormer upstream: bundled for Face Fix under the S-Lab License 1.0 (non-commercial). */
   codeformer: "https://github.com/sczhou/CodeFormer",
+  /** 2xLiveActionV1 (SPAN upscaler for film), CC BY-NC-SA 4.0. */
+  liveAction: "https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN",
 } as const;
 
 export const hasDonationLinks = Boolean(LINKS.sponsors || LINKS.kofi);

@@ -1,5 +1,6 @@
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { InspectorSidebar } from "../inspector/InspectorSidebar";
+import { UpscalerPrompt } from "../inspector/ModelDownload";
 import { QueueSidebar } from "../queue/QueueSidebar";
 import { Viewport } from "../viewport/Viewport";
 import { AboutDialog } from "../support/AboutDialog";
@@ -39,6 +40,7 @@ export function AppShell() {
         </Panel>
       </Group>
       <StatusBar />
+      <UpscalerPrompt />
       <AboutDialog />
       <CompletionCard />
       <Toast />

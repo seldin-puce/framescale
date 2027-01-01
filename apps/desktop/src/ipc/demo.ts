@@ -17,6 +17,8 @@ import type {
 import type { Backend, CmdError, CustomModel } from "./backend";
 
 let customModels: CustomModel[] = [];
+/** The default upscaler starts out not downloaded, as after a real install, except in `?seed` design reviews. */
+let filmModel = new URLSearchParams(globalThis.location?.search).has("seed");
 let updateChecks: boolean | null = null;
 
 /** What a real ncnn render reports about its engine (shown with progress). */
@@ -244,9 +246,13 @@ export function createDemoBackend(): Backend {
     },
     async cancelPreview() {},
     async modelStatus(id) {
-      return { id, installed: true, bytes: 188_799_348, license: "S-Lab-1.0 (non-commercial)", licenseUrl: "" };
+      return id === "liveaction-v1"
+        ? { id, installed: filmModel, bytes: 8_950_679, license: "CC-BY-NC-SA-4.0 (non-commercial)", licenseUrl: "" }
+        : { id, installed: true, bytes: 188_799_348, license: "S-Lab-1.0 (non-commercial)", licenseUrl: "" };
     },
-    async downloadModel() {},
+    async downloadModel(id) {
+      if (id === "liveaction-v1") filmModel = true;
+    },
     async cancelModelDownload() {},
     async thumbnail() {
       return "";

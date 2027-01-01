@@ -53,7 +53,7 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 | **Deinterlace** | Motion-adaptive BWDIF, at the same or double frame rate. The app points it out when a clip is interlaced. |
 | **Stabilize** | Removes camera shake with vid.stab: one pass measures the camera's motion, then the render follows a smoothed path. Light, medium or strong. |
 | **Denoise** | NAFNet for camera noise in live action; Real-CUGAN for anime and line art. Four strength levels. |
-| **Upscale** | ×2, ×3 or ×4, or to a target size (1080p, 1440p, 4K) that the picture fills while keeping its shape: a 4:3 clip at 4K is 2880×2160. Real-ESRGAN models for live action and anime, or your own (see [Models](#models)). General v3 (the default) is fast and has a noise-removal slider; x4+ is the heaviest, and runs its ×2 sibling at ×2. |
+| **Upscale** | ×2, ×3 or ×4, or to a target size (1080p, 1440p, 4K) that the picture fills while keeping its shape: a 4:3 clip at 4K is 2880×2160. The default model, 2xLiveAction V1 by jcj83429, is made for film and live action: it cleans up compression but keeps skin texture and light grain. Its license is non-commercial, so it isn't in the installer: the app asks to download it (9 MB) before your first render. Real-ESRGAN General v3 is included: it suits noisy clips and VHS better, has a noise-removal slider, and may be used for commercial work. x4+ is the heaviest, and runs its ×2 sibling at ×2. There are models for anime too, and you can import your own (see [Models](#models)). **AI strength** mixes the AI's result with a plain Lanczos resize, for more natural faces. |
 | **Face Fix** | Finds faces (YuNet) and restores them with CodeFormer, with a fidelity slider. CodeFormer (189 MB, non-commercial license) isn't in the installer: the app downloads it the first time you turn Face Fix on. |
 | **Interpolate** | RIFE, by ×2, ×3 or ×4, to a target rate (30, 50, 60 or 120 fps, e.g. 24 → 60; NTSC clips get 59.94), or as slow motion (2×, 4× or 8× slower, without the sound). Frames are held, not morphed, across detected scene cuts. |
 
@@ -99,24 +99,26 @@ macOS), and uses [FFmpeg](https://ffmpeg.org) for decoding and encoding.
 
 ## Models
 
-All models ship with the app and run on the GPU (with a CPU fallback). Every
-download is pinned by URL and SHA-256 in
-[`third_party/manifest.toml`](third_party/manifest.toml). Models without an
-official ncnn export are converted at build time from the official PyTorch
+The models run on the GPU (with a CPU fallback). All but two ship with the app:
+2xLiveActionV1 and CodeFormer are [licensed for non-commercial use](#license),
+so the app downloads them when you first need them. Every download is pinned by
+URL and SHA-256 in [`third_party/manifest.toml`](third_party/manifest.toml).
+Models without an official ncnn export are converted from the official PyTorch
 weights. The checkpoint's pickle is interpreted with an allow-list and never
 executed ([`crates/fs-convert/src/pth.rs`](crates/fs-convert/src/pth.rs)).
 
 **Your own models.** Upscale → **Import a model…** takes ESRGAN (RRDBNet,
-including the "old" layout) and Compact (SRVGGNetCompact) upscalers as `.pth`
-or `.safetensors`, such as many on [OpenModelDB](https://openmodeldb.info).
+including the "old" layout), Compact (SRVGGNetCompact) and SPAN upscalers as
+`.pth` or `.safetensors`, such as many on [OpenModelDB](https://openmodeldb.info).
 They're converted to ncnn with the same reader, so nothing in the file runs.
-Other architectures (SwinIR, HAT, SPAN, DAT…) are refused with a clear
+Other architectures (SwinIR, HAT, DAT…) are refused with a clear
 message.
 
 | Stage | Model | License |
 |---|---|---|
 | Denoise | [NAFNet](https://github.com/megvii-research/NAFNet) SIDD width-32 (real camera noise) | MIT |
 | Denoise | [Real-CUGAN](https://github.com/bilibili/ailab) SE and Pro (anime) | MIT |
+| Upscale | [2xLiveActionV1](https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN) by [jcj83429](https://github.com/jcj83429) (default; film and live action) | **CC BY-NC-SA 4.0, non-commercial** |
 | Upscale | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) General v3, x4plus, x2plus, x4plus-anime, AnimeVideo-v3 | BSD-3-Clause |
 | Face Fix | [YuNet](https://github.com/opencv/opencv_zoo) face detector | MIT |
 | Face Fix | [CodeFormer](https://github.com/sczhou/CodeFormer) | **S-Lab License 1.0, non-commercial** |
@@ -124,19 +126,23 @@ message.
 
 ## Performance
 
-Measured on an AMD Radeon RX 9070 XT (Fedora 44, Mesa 26.2.5 RADV). The figures
-cover inference plus CPU-side conversion, excluding decode and encode. Run
+Measured on an AMD Radeon RX 9070 XT (Fedora 45, Mesa 26.3.3 RADV). The figures
+cover inference plus CPU-side conversion, excluding decode and encode, with
+every part of the picture computed. Renders skip the parts that don't change
+from one frame to the next, so still shots go faster. Run
 `cargo run --release -p fs-engine --features ncnn --example bench` to measure
 your own hardware.
 
 | Workload | Speed |
 |---|---|
-| Real-ESRGAN General v3 ×4, 960×540 → 3840×2160 | 13.5 fps |
-| Real-ESR AnimeVideo-v3 ×2, 1920×1080 → 3840×2160 | 10.9 fps |
+| 2xLiveAction V1 ×2, 1920×1080 → 3840×2160 | 11.6 fps |
+| Real-ESRGAN General v3 ×2, 1920×1080 → 3840×2160 | 6.9 fps |
+| Real-ESRGAN General v3 ×4, 960×540 → 3840×2160 | 16.4 fps |
+| Real-ESR AnimeVideo-v3 ×2, 1920×1080 → 3840×2160 | 11.8 fps |
 | Real-ESRGAN x4plus ×4, 960×540 → 3840×2160 | 1.3 fps |
-| NAFNet denoise, 720×576 / 1920×1080 | 26.8 / 7.1 fps |
-| Real-CUGAN SE denoise, 720×576 / 1920×1080 | 19.1 / 5.0 fps |
-| RIFE 4.25 / 4.6, 1920×1080 | 14.1 / 15.6 fps |
+| NAFNet denoise, 720×576 / 1920×1080 | 28.2 / 7.5 fps |
+| Real-CUGAN SE denoise, 720×576 / 1920×1080 | 20.0 / 5.3 fps |
+| RIFE 4.25 / 4.6, 1920×1080 | 15.1 / 16.7 fps |
 | Face Fix (CodeFormer) | ≈0.2 s per face |
 
 More measurements and the engineering notes behind them are in
@@ -406,10 +412,10 @@ framescale/
 
 Your videos never leave your computer. FrameScale has no accounts, does no
 cloud processing and collects no analytics. It goes online only when you ask:
-to download CodeFormer for Face Fix, and to check for updates (once a day if
-you turned that on, or when you click **Check for updates**). An update check
-fetches the newest release's `latest.json` from GitHub and sends nothing about
-you or your videos.
+to download the 2xLiveAction V1 upscaler or CodeFormer (for Face Fix), and to
+check for updates (once a day if you turned that on, or when you click **Check
+for updates**). An update check fetches the newest release's `latest.json` from
+GitHub and sends nothing about you or your videos.
 
 ## Contributing
 
@@ -440,15 +446,21 @@ Real-ESRGAN BSD-3-Clause, NAFNet, Real-CUGAN, RIFE and YuNet MIT, …). See
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 > [!IMPORTANT]
-> **Face Fix uses CodeFormer, whose weights are licensed for non-commercial use
-> only** (S-Lab License 1.0). The GPL doesn't extend to them. They aren't in
-> the installers, which are entirely open source: the app downloads them from
-> their original source when you first turn Face Fix on, after showing the
-> license.
+> **Two models are licensed for non-commercial use only:** 2xLiveAction V1
+> (CC BY-NC-SA 4.0), the default upscaler, and CodeFormer (S-Lab License 1.0),
+> which Face Fix uses. The GPL doesn't extend to them. They aren't in the
+> installers, which are entirely open source: the app downloads each from its
+> original source when you first need it, after showing the license.
+>
+> **For commercial work,** upscale with Real-ESRGAN General v3 or another of the
+> included models, and leave Face Fix off.
 
 ## Acknowledgements
 
-FrameScale AI stands on the work of these projects:
+The default upscaler, [2xLiveActionV1](https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN),
+is the work of [jcj83429](https://github.com/jcj83429).
+
+FrameScale AI also stands on the work of these projects:
 [ncnn](https://github.com/Tencent/ncnn) ·
 [FFmpeg](https://ffmpeg.org) ·
 [Tauri](https://tauri.app) ·
@@ -457,6 +469,7 @@ FrameScale AI stands on the work of these projects:
 [NAFNet](https://github.com/megvii-research/NAFNet) ·
 [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) ·
 [CodeFormer](https://github.com/sczhou/CodeFormer) ·
+[SPAN](https://github.com/hongyuanyu/SPAN) ·
 [YuNet / OpenCV Zoo](https://github.com/opencv/opencv_zoo).
 Thanks also to nihui's `*-ncnn-vulkan` ports, TNTwise's RIFE conversions, and
 FeiGeChuanShu's CodeFormer conversion for ncnn. Dolby Vision support builds on
