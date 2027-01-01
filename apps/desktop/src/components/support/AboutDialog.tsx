@@ -5,7 +5,7 @@ import { backend } from "@/ipc";
 import { LINKS, hasDonationLinks } from "@/lib/links";
 import { useApp } from "@/stores/app";
 
-const VERSION = "0.2.6";
+const VERSION = "0.2.7";
 
 /** Who made the other AI models. THIRD_PARTY_NOTICES has every license. */
 const MODELS = [

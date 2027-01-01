@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "framescale"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "fs-convert",
  "fs-core",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "fs-convert"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "fs-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "fs-dovi",
  "fs-hw",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "fs-dovi"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "dolby_vision",
  "thiserror 2.0.21",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "fs-engine"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "block2",
  "cmake",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "fs-hw"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "ash",
  "fs-types",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "fs-journal"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "fs-types",
  "rusqlite",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "fs-media"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "fs-dovi",
  "fs-proc",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "fs-proc"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "nix",
  "serde",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "fs-types"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "fs-worker"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "crossbeam-channel",
  "fs-dovi",
@@ -6241,7 +6241,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "clap",
