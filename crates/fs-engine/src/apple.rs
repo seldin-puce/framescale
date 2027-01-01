@@ -544,6 +544,8 @@ pub struct AppleBackend {
     scratch: Planar,
     memory: TileMemory,
     reuse: bool,
+    /// AI strength: below 1, mixed with a plain Lanczos resize.
+    strength: f32,
 }
 
 impl std::fmt::Debug for AppleBackend {
@@ -560,6 +562,7 @@ impl AppleBackend {
     /// yet; the worker then uses ncnn.
     pub fn new(plan: &EnginePlan) -> Result<Self, EngineError> {
         let mut upscale = None;
+        let mut strength = 1.0;
         for s in &plan.stages {
             match s {
                 // FFmpeg, before the engine.
@@ -568,11 +571,13 @@ impl AppleBackend {
                     model,
                     scale,
                     denoise,
+                    ai_strength,
                 } if model.path.is_none()
                     && model.id == GENERAL_V3
                     && denoise.unwrap_or(GENERAL_V3_DENOISE) == GENERAL_V3_DENOISE =>
                 {
                     upscale = Some(*scale);
+                    strength = ai_strength.unwrap_or(1.0);
                 }
                 other => {
                     return Err(EngineError::Unsupported(format!(
@@ -603,6 +608,7 @@ impl AppleBackend {
             scratch: Planar::zeros(1, 1),
             memory: TileMemory::default(),
             reuse: true,
+            strength,
         })
     }
 }
@@ -630,6 +636,11 @@ impl InferenceBackend for AppleBackend {
             memory,
             None,
         )?;
+        if self.strength < 1.0 {
+            // A copy: the output buffer carries reused tiles into the next frame.
+            let out = planar::mixed_with_lanczos(&img, &self.scratch, self.scale, self.strength);
+            return Ok(planar::to_frame(&out, input.format));
+        }
         Ok(planar::to_frame(&self.scratch, input.format))
     }
 

@@ -265,6 +265,7 @@ mod tests {
             },
             scale,
             denoise: None,
+            ai_strength: None,
         }]
     }
 

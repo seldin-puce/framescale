@@ -1,4 +1,4 @@
-//! Upscaling models the user imports: an ESRGAN or Compact checkpoint
+//! Upscaling models the user imports: an ESRGAN, Compact or SPAN checkpoint
 //! (`.pth`, `.safetensors`) converted to ncnn by `fs-convert`, which reads
 //! the file as data and never executes it. Each lives in
 //! `<app data>/models/custom/<slug>/` as `model.param`, `model.bin` and
@@ -17,7 +17,7 @@ pub struct CustomModel {
     /// `custom:<slug>`.
     pub id: String,
     pub name: String,
-    /// "ESRGAN" or "Compact".
+    /// "ESRGAN", "Compact" or "SPAN".
     pub arch: String,
     pub scale: u8,
     /// The file it was imported from (name only).
@@ -124,8 +124,8 @@ pub fn remove(downloads: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }
 
-/// Fill in where an imported model lives and its scale, from our own
-/// records (never from the UI). Errors when one has been removed.
+/// Fill in where an imported or downloaded upscale model lives and its scale,
+/// from our own records (never from the UI). Errors when one is missing.
 pub fn resolve(downloads: &Path, pipeline: &mut PipelineSpec) -> Result<(), String> {
     for stage in &mut pipeline.stages {
         let model: &mut ModelRef = match stage {
@@ -138,8 +138,11 @@ pub fn resolve(downloads: &Path, pipeline: &mut PipelineSpec) -> Result<(), Stri
             },
         };
         let Some(slug) = model.id.strip_prefix(PREFIX) else {
-            model.path = None;
-            model.native_scale = None;
+            let found = crate::downloads::upscaler(downloads, &model.id).transpose()?;
+            (model.path, model.native_scale) = match found {
+                Some((dir, scale)) => (Some(dir.to_string_lossy().into_owned()), Some(scale)),
+                None => (None, None),
+            };
             continue;
         };
         let dir = root(downloads).join(slug);
@@ -175,6 +178,7 @@ mod tests {
                 },
                 scale: 2,
                 denoise: None,
+                ai_strength: None,
             }],
             ..Default::default()
         };
@@ -183,14 +187,18 @@ mod tests {
             unreachable!()
         };
         assert_eq!((model.path.as_deref(), model.native_scale), (None, None));
-        let mut p = PipelineSpec {
-            stages: vec![StageConfig::Upscale {
-                model: ModelRef::bundled("custom:../x"),
-                scale: 2,
-                denoise: None,
-            }],
-            ..Default::default()
-        };
-        assert!(resolve(Path::new("/nonexistent"), &mut p).is_err());
+        // An imported model that's gone, and one that isn't downloaded.
+        for id in ["custom:../x", "liveaction-v1"] {
+            let mut p = PipelineSpec {
+                stages: vec![StageConfig::Upscale {
+                    model: ModelRef::bundled(id),
+                    scale: 2,
+                    denoise: None,
+                    ai_strength: None,
+                }],
+                ..Default::default()
+            };
+            assert!(resolve(Path::new("/nonexistent"), &mut p).is_err(), "{id}");
+        }
     }
 }

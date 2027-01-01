@@ -84,6 +84,7 @@ async fn preview_and_thumbnail() {
                 model: m("realesr-animevideov3"),
                 scale: 2,
                 denoise: None,
+                ai_strength: None,
             },
             StageConfig::Interpolate {
                 model: m("rife-v4.6"),
@@ -132,6 +133,7 @@ async fn preview_and_thumbnail() {
             model: m("realesr-animevideov3"),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }],
         ..Default::default()
     };
@@ -152,6 +154,7 @@ async fn preview_and_thumbnail() {
                 model: m("realesr-animevideov3"),
                 scale: 2,
                 denoise: None,
+                ai_strength: None,
             },
         ],
         ..Default::default()
@@ -166,6 +169,33 @@ async fn preview_and_thumbnail() {
     );
     assert_eq!(d.after_frames, d.before_frames);
 
+    // 2xLiveActionV1 (on demand) at half AI strength, asked for ×4: it makes
+    // ×2 and ordinary resizing finishes.
+    let film = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ondemand-models/liveaction-v1");
+    if film.join("model.bin").exists() {
+        let pipe = PipelineSpec {
+            stages: vec![StageConfig::Upscale {
+                model: ModelRef {
+                    id: "liveaction-v1".into(),
+                    path: Some(film.to_string_lossy().into()),
+                    native_scale: Some(2),
+                },
+                scale: 4,
+                denoise: None,
+                ai_strength: Some(0.5),
+            }],
+            ..Default::default()
+        };
+        let f = preview::render(&tools, &sdr, 1.0, 0.5, &pipe, None, &root, &|_| {})
+            .await
+            .expect("film model preview");
+        assert_eq!((f.width, f.height), (1280, 720));
+        assert_eq!(f.after_frames, f.before_frames);
+    } else {
+        eprintln!("skip the film model: cargo xtask models");
+    }
+
     // The newer models through the real worker: NAFNet denoise, General v3
     // with its noise blend, RIFE 4.25 (frames padded to 64).
     let newer = PipelineSpec {
@@ -178,6 +208,7 @@ async fn preview_and_thumbnail() {
                 model: m("realesr-general-x4v3"),
                 scale: 2,
                 denoise: Some(0.3),
+                ai_strength: None,
             },
             StageConfig::Interpolate {
                 model: m("rife-v4.25"),

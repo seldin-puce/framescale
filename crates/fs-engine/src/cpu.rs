@@ -115,6 +115,7 @@ mod tests {
             model: m,
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }]);
         let mut f = solid(3, 2, FrameFormat::Rgb48, 0);
         f.data[0] = 0xff; // pixel (0,0) red low byte

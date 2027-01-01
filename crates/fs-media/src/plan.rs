@@ -273,10 +273,16 @@ pub fn compile(i: &PlanInputs<'_>) -> Result<Planned, PlanError> {
             )
         })
         .map(|s| match s {
-            StageConfig::Upscale { model, denoise, .. } => StageConfig::Upscale {
+            StageConfig::Upscale {
+                model,
+                denoise,
+                ai_strength,
+                ..
+            } => StageConfig::Upscale {
                 model: model.clone(),
                 scale: engine_scale as u8,
                 denoise: *denoise,
+                ai_strength: *ai_strength,
             },
             other => other.clone(),
         })
@@ -593,6 +599,7 @@ mod tests {
                         model: m.clone(),
                         scale: 2,
                         denoise: None,
+                        ai_strength: None,
                     },
                     StageConfig::Interpolate {
                         model: m,
@@ -731,6 +738,7 @@ mod tests {
                         model: m.clone(),
                         scale: 2,
                         denoise: None,
+                        ai_strength: Some(0.6),
                     },
                     StageConfig::Interpolate {
                         model: m,
@@ -776,10 +784,18 @@ mod tests {
         assert_eq!((p.decode.width, p.decode.height), (1080, 1080));
         assert_eq!((p.encode.width, p.encode.height), (2160, 2160));
         assert_eq!(p.engine.stages.len(), 2, "Stabilize runs in FFmpeg");
-        assert!(matches!(
-            p.engine.stages[0],
-            StageConfig::Upscale { scale: 2, .. }
-        ));
+        assert!(
+            matches!(
+                p.engine.stages[0],
+                StageConfig::Upscale {
+                    scale: 2,
+                    ai_strength: Some(0.6),
+                    ..
+                }
+            ),
+            "the engine gets the AI strength: {:?}",
+            p.engine.stages[0]
+        );
         assert_eq!((p.engine.out_width, p.engine.out_height), (2160, 2160));
         assert_eq!(p.encode.rate, Rational::new(60_000, 1001));
         assert_eq!(p.engine.frame_ratio, Some(Rational::new(5, 2)));
@@ -830,6 +846,7 @@ mod tests {
             model: ModelRef::bundled("realesr-general-x4v3"),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }];
         stages.extend(extra);
         JobSpec {

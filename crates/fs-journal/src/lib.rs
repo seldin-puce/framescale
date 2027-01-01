@@ -396,6 +396,7 @@ mod tests {
                     },
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 }],
                 ..Default::default()
             },

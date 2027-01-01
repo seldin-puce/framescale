@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use fs_engine::ncnn::{self, DeviceSel, NcnnBackend};
-use fs_engine::{Frame, InferenceBackend};
+use fs_engine::{Frame, InferenceBackend, planar};
 use fs_types::pipeline::{ModelRef, StageConfig};
 use fs_types::worker::{EnginePlan, FrameFormat};
 
@@ -103,6 +103,7 @@ fn real_models_on_every_device() {
                     model: m("realesr-animevideov3"),
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 }],
                 &models,
             ),
@@ -122,6 +123,7 @@ fn real_models_on_every_device() {
             model: m("x"),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }])
         .process(&src, 0)
         .expect("nn");
@@ -138,6 +140,7 @@ fn real_models_on_every_device() {
                         model: m("realesrgan-x4plus"),
                         scale,
                         denoise: None,
+                        ai_strength: None,
                     }],
                     &models,
                 ),
@@ -212,6 +215,8 @@ fn real_models_on_every_device() {
 
         // Inside the device loop: ncnn::shutdown() below ends Vulkan for good.
         check_general_v3(&dev, &models);
+        check_ai_strength(&dev, &models);
+        check_film_model(&dev, &models);
         check_nafnet(&dev, &models);
         check_real_cugan(&dev, &models);
         check_face_fix(&dev, &models);
@@ -269,10 +274,92 @@ fn upscale_by(
         },
         scale,
         denoise,
+        ai_strength: None,
     };
     let mut b = NcnnBackend::new(&plan(vec![stage], models), dev.clone(), 4)
         .unwrap_or_else(|e| panic!("load {id}: {e}"));
     b.process(src, 256).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+/// AI strength: 1 is the model's result untouched, 0 is a plain Lanczos
+/// resize, and anything between is that share of each.
+fn check_ai_strength(dev: &DeviceSel, models: &std::path::Path) {
+    let src = noisy(&test_frame(70, 50, 0), 16);
+    let run = |scale: u8, ai_strength: Option<f32>| {
+        let stage = StageConfig::Upscale {
+            model: ModelRef::bundled("realesr-general-x4v3"),
+            scale,
+            denoise: None,
+            ai_strength,
+        };
+        NcnnBackend::new(&plan(vec![stage], models), dev.clone(), 4)
+            .expect("load")
+            // Small tiles, so the mix crosses tile borders.
+            .process(&src, 32)
+            .expect("upscale")
+    };
+    for scale in [2u8, 3] {
+        let ai = run(scale, None);
+        assert_eq!(ai.data, run(scale, Some(1.0)).data, "×{scale}: 1 = default");
+        let plain = run(scale, Some(0.0));
+        let lanczos = planar::to_frame(
+            &planar::lanczos(&planar::from_frame(&src), usize::from(scale)),
+            FrameFormat::Rgb24,
+        );
+        assert_eq!(plain.data, lanczos.data, "×{scale}: 0 = plain resize");
+        assert!(mean_abs_diff(&ai, &plain) > 1.0, "the model does something");
+        let half = run(scale, Some(0.5));
+        for ((h, a), p) in half.data.iter().zip(&ai.data).zip(&plain.data) {
+            // The network's own values aren't clamped until the end, so only
+            // compare where it stayed inside 0–255.
+            if (1..=254).contains(a) {
+                let want = (f32::from(*a) + f32::from(*p)) / 2.0;
+                assert!((f32::from(*h) - want).abs() <= 1.01, "{h} vs {want}");
+            }
+        }
+    }
+    eprintln!("   AI strength: 0, 0.5 and 1 mix as they should at ×2 and ×3");
+}
+
+/// 2xLiveActionV1 (SPAN, on demand), converted from the author's checkpoint.
+/// It's trained to keep colour and brightness, so its result scaled back down
+/// must be close to what went in, and it must not depend on the tile size.
+fn check_film_model(dev: &DeviceSel, models: &std::path::Path) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ondemand-models/liveaction-v1");
+    if !dir.join("model.bin").exists() {
+        eprintln!("   skipped: 2xLiveActionV1 isn't downloaded (cargo xtask models)");
+        return;
+    }
+    let src = noisy(&test_frame(96, 72, 0), 8);
+    let run = |tile: u32| {
+        let stage = StageConfig::Upscale {
+            model: ModelRef {
+                id: "liveaction-v1".into(),
+                path: Some(dir.to_string_lossy().into()),
+                native_scale: Some(2),
+            },
+            scale: 2,
+            denoise: None,
+            ai_strength: None,
+        };
+        NcnnBackend::new(&plan(vec![stage], models), dev.clone(), 4)
+            .expect("load")
+            .process(&src, tile)
+            .expect("upscale")
+    };
+    let whole = run(256);
+    assert_eq!((whole.width, whole.height), (192, 144));
+    let back = planar::to_frame(
+        &planar::area_resample(&planar::from_frame(&whole), 96, 72),
+        FrameFormat::Rgb24,
+    );
+    let (kept, seams) = (mean_abs_diff(&back, &src), mean_abs_diff(&run(32), &whole));
+    eprintln!(
+        "   film model: |Δ| {kept:.2} from the source scaled back, {seams:.3} between tile sizes"
+    );
+    assert!(kept < 4.0, "keeps colour and brightness: {kept}");
+    assert!(seams < 0.5, "tiles join: {seams}");
 }
 
 /// Real-ESRGAN General v3, converted from the official .pth at build time,

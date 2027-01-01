@@ -504,6 +504,122 @@ pub fn area_resample(src: &Planar, w: usize, h: usize) -> Planar {
     out
 }
 
+/// Lanczos-3 taps.
+const TAPS: usize = 6;
+
+/// For upscaling by `s`: each output phase's first tap (relative to the
+/// source pixel it belongs to) and its normalized weights.
+fn lanczos_phases(s: usize) -> Vec<(isize, [f32; TAPS])> {
+    use std::f64::consts::PI;
+    let kernel = |x: f64| {
+        if x.abs() < 1e-9 {
+            1.0
+        } else if x.abs() >= 3.0 {
+            0.0
+        } else {
+            3.0 * (PI * x).sin() * (PI * x / 3.0).sin() / (PI * PI * x * x)
+        }
+    };
+    (0..s)
+        .map(|p| {
+            // Pixel centres: output p sits this far from source pixel 0's.
+            let at = (p as f64 + 0.5) / s as f64 - 0.5;
+            let first = at.floor() as isize - 2;
+            let w: [f64; TAPS] = std::array::from_fn(|i| kernel((first + i as isize) as f64 - at));
+            let sum: f64 = w.iter().sum();
+            (first, w.map(|v| (v / sum) as f32))
+        })
+        .collect()
+}
+
+/// Rows `row0..` (as many as `rows` holds) of channel `c` of `src` upscaled
+/// ×`s` with Lanczos-3, edges replicated, limited to 0–1.
+fn lanczos_rows(src: &Planar, s: usize, c: usize, row0: usize, rows: &mut [f32]) {
+    const MARGIN: usize = TAPS / 2; // the furthest tap outside the image
+    let (ow, phases) = (src.w * s, lanczos_phases(s));
+    let n = rows.len() / ow;
+    if n == 0 {
+        return;
+    }
+    // Source rows these output rows read, each resized horizontally once.
+    let first_of = |o: usize| (o / s) as isize + phases[o % s].0;
+    let lo = (row0..row0 + n.min(s)).map(first_of).min().unwrap_or(0);
+    let hi = (row0 + n - n.min(s)..row0 + n)
+        .map(first_of)
+        .max()
+        .unwrap_or(0)
+        + TAPS as isize;
+    let mut wide = vec![0f32; (hi - lo) as usize * ow];
+    let mut line = vec![0f32; src.w + 2 * MARGIN];
+    for (y, out) in (lo..hi).zip(wide.chunks_exact_mut(ow)) {
+        let sy = y.clamp(0, src.h as isize - 1) as usize;
+        let row = &src.data[(c * src.h + sy) * src.w..][..src.w];
+        line[..MARGIN].fill(row[0]);
+        line[MARGIN..MARGIN + src.w].copy_from_slice(row);
+        line[MARGIN + src.w..].fill(row[src.w - 1]);
+        for (p, (first, k)) in phases.iter().enumerate() {
+            let taps = &line[(MARGIN as isize + first) as usize..];
+            for (o, t) in out.iter_mut().skip(p).step_by(s).zip(taps.windows(TAPS)) {
+                *o = (0..TAPS).map(|i| t[i] * k[i]).sum();
+            }
+        }
+    }
+    for (i, out) in rows.chunks_exact_mut(ow).enumerate() {
+        let o = row0 + i;
+        let at = (first_of(o) - lo) as usize;
+        out.fill(0.0);
+        for (j, k) in phases[o % s].1.iter().enumerate() {
+            for (d, v) in out.iter_mut().zip(&wide[(at + j) * ow..][..ow]) {
+                *d += k * v;
+            }
+        }
+        for d in out.iter_mut() {
+            *d = d.clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// `src` upscaled ×`s` with Lanczos-3: the plain resize AI strength mixes in.
+pub fn lanczos(src: &Planar, s: usize) -> Planar {
+    let mut out = Planar::zeros(src.w * s, src.h * s);
+    let plane = out.w * out.h;
+    for (c, rows) in out.data.chunks_exact_mut(plane).enumerate() {
+        lanczos_rows(src, s, c, 0, rows);
+    }
+    out
+}
+
+/// AI strength: `ai` (the network's ×`s` result for `src`) mixed with a plain
+/// Lanczos resize, `strength` 1 keeping all of `ai` and 0 none of it. On the
+/// caller's thread: engines run it per tile, on the tile's own thread. The
+/// resize reads at most [`TAPS`]/2 pixels outward, less than any tile's pad,
+/// so tiles still join without seams.
+pub fn mix_with_lanczos(src: &Planar, ai: &mut Planar, s: usize, strength: f32) {
+    if strength >= 1.0 {
+        return;
+    }
+    let base = lanczos(src, s);
+    for (a, b) in ai.data.iter_mut().zip(&base.data) {
+        *a = b + strength * (*a - b);
+    }
+}
+
+/// [`mix_with_lanczos`] for a whole frame, into a new image, across threads.
+pub fn mixed_with_lanczos(src: &Planar, ai: &Planar, s: usize, strength: f32) -> Planar {
+    let mut out = Planar::zeros(ai.w, ai.h);
+    let plane = ai.w * ai.h;
+    for (c, dst) in out.data.chunks_exact_mut(plane).enumerate() {
+        par_rows(ai.h, dst, ai.w, src, |row0, rows, src| {
+            lanczos_rows(src, s, c, row0, rows);
+            let ai = &ai.data[c * plane + row0 * ai.w..];
+            for (b, a) in rows.iter_mut().zip(ai) {
+                *b += strength * (a - *b);
+            }
+        });
+    }
+    out
+}
+
 /// Pad to the next multiple of `m` (edge replicate). Returns the padded image.
 pub fn pad_to_multiple(img: &Planar, m: usize) -> Planar {
     let w = img.w.div_ceil(m) * m;
@@ -529,6 +645,85 @@ pub(crate) mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn lanczos_resizes_exactly() {
+        // Flat areas stay flat, edges included; ×1 changes nothing.
+        let mut flat = Planar::zeros(9, 7);
+        flat.data.fill(0.3);
+        for s in 1..=4 {
+            let o = lanczos(&flat, s);
+            assert_eq!((o.w, o.h), (9 * s, 7 * s));
+            assert!(o.data.iter().all(|v| (v - 0.3).abs() < 1e-6), "×{s}");
+        }
+        let img = ramp(23, 17);
+        let same = lanczos(&img, 1);
+        assert!(
+            same.data
+                .iter()
+                .zip(&img.data)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+        // A straight gradient keeps its slope and position (pixel centres),
+        // away from the replicated edges. (Lanczos isn't exact on ramps.)
+        let mut slope = Planar::zeros(40, 8);
+        for c in 0..3 {
+            for y in 0..8 {
+                for x in 0..40 {
+                    slope.set(c, x, y, x as f32 / 40.0);
+                }
+            }
+        }
+        for s in 2..=4 {
+            let o = lanczos(&slope, s);
+            for x in 4 * s..36 * s {
+                let want = ((x as f32 + 0.5) / s as f32 - 0.5) / 40.0;
+                assert!((o.at(1, x, 3 * s) - want).abs() < 0.001, "×{s} at {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixes_ai_with_lanczos_the_same_by_tile_and_by_frame() {
+        // The "AI": the picture with its contrast flipped, nearest ×s.
+        let ai = |t: &Planar, s: usize| {
+            let mut o = Planar::zeros(t.w * s, t.h * s);
+            for c in 0..3 {
+                for y in 0..o.h {
+                    for x in 0..o.w {
+                        o.set(c, x, y, 1.0 - t.at(c, x / s, y / s));
+                    }
+                }
+            }
+            o
+        };
+        let img = ramp(61, 45);
+        for s in 1..=4 {
+            let full = ai(&img, s);
+            let base = lanczos(&img, s);
+            let whole = mixed_with_lanczos(&img, &full, s, 0.25);
+            for (i, v) in whole.data.iter().enumerate() {
+                let want = 0.25 * full.data[i] + 0.75 * base.data[i];
+                assert!((v - want).abs() < 1e-5, "×{s}: {v} vs {want}");
+            }
+            let tiles = tiled(&img, 16, 4, s, |t| {
+                let mut o = ai(t, s);
+                mix_with_lanczos(t, &mut o, s, 0.25);
+                Ok(o)
+            })
+            .expect("tiles");
+            let worst = tiles
+                .data
+                .iter()
+                .zip(&whole.data)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 1e-5, "×{s}: seams of {worst}");
+            let mut kept = full.clone();
+            mix_with_lanczos(&img, &mut kept, s, 1.0);
+            assert_eq!(kept, full, "full strength is the network's result");
+        }
     }
 
     #[test]

@@ -1,12 +1,17 @@
 //! Models downloaded on demand: `third_party/manifest.toml` entries with
-//! `ondemand = true` (CodeFormer, whose license isn't OSI-approved, so the
-//! installers don't carry it). The user starts the download after seeing the
-//! license; files come from the pinned URLs, are checked against the pinned
-//! size and SHA-256, and land in `<app data>/models/<dest>/`.
+//! `ondemand = true` (CodeFormer and 2xLiveActionV1, whose licenses aren't
+//! OSI-approved, so the installers don't carry them). The user starts the
+//! download after seeing the license; files come from the pinned URLs, are
+//! checked against the pinned size and SHA-256, and land in
+//! `<app data>/models/<dest>/`.
 //!
 //! A download fills `<dest>.partial/` and renames it to `<dest>` when every
 //! file has verified, so the engine never sees half a model. Files already
 //! complete in `.partial` are kept, so an interrupted download resumes.
+//!
+//! An entry with `convert` is a PyTorch checkpoint: once verified, `fs-convert`
+//! turns it into `<file>.param` + `<file>.bin` (reading it as data, never
+//! executing it) and the checkpoint itself isn't kept.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +20,10 @@ use fs_types::{DownloadProgress, ModelStatus};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+
+/// On-demand models for the Upscale stage and the scale each was trained for.
+/// The engine runs them like imported models (see `custom_models::resolve`).
+const UPSCALERS: &[(&str, u8)] = &[("liveaction-v1", 2)];
 
 const MANIFEST: &str = include_str!("../../../../third_party/manifest.toml");
 
@@ -34,6 +43,7 @@ struct Entry {
     #[serde(default)]
     ondemand: bool,
     size: Option<u64>,
+    convert: Option<String>,
 }
 
 /// One file of an on-demand model.
@@ -43,6 +53,20 @@ struct File {
     sha256: String,
     name: String,
     size: u64,
+    /// A checkpoint to convert, and the name of the converted files.
+    convert: Option<(String, String)>,
+}
+
+impl File {
+    /// Whether `dir` holds this file, ready for the engine.
+    fn installed(&self, dir: &Path) -> bool {
+        match &self.convert {
+            Some((_, stem)) => ["param", "bin"].iter().all(|ext| {
+                std::fs::metadata(dir.join(format!("{stem}.{ext}"))).is_ok_and(|m| m.len() > 0)
+            }),
+            None => complete(dir, self),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -66,17 +90,23 @@ fn model(id: &str) -> Result<Model, String> {
     let files = entries
         .iter()
         .map(|e| {
+            let file = e.file.clone().ok_or("on-demand model without `file`")?;
             Ok(File {
                 url: e.url.clone(),
                 sha256: e.sha256.to_ascii_lowercase(),
-                name: e.file.clone().ok_or("on-demand model without `file`")?,
                 size: e.size.ok_or("on-demand model without `size`")?,
+                name: if e.convert.is_some() {
+                    format!("{file}.pth")
+                } else {
+                    file.clone()
+                },
+                convert: e.convert.clone().map(|kind| (kind, file)),
             })
         })
         .collect::<Result<Vec<_>, &str>>()?;
     let license_url = files
         .iter()
-        .find(|f| f.name == "LICENSE")
+        .find(|f| f.name == "LICENSE" || f.name == "README.md")
         .map_or_else(String::new, |f| github_page(&f.url));
     Ok(Model {
         dest: first.dest.clone(),
@@ -84,6 +114,22 @@ fn model(id: &str) -> Result<Model, String> {
         license_url,
         files,
     })
+}
+
+/// Where the on-demand upscaler `id` lives once downloaded, and its scale.
+/// `None` when `id` isn't one; an error when it isn't downloaded.
+pub fn upscaler(downloads: &Path, id: &str) -> Option<Result<(PathBuf, u8), String>> {
+    let (_, scale) = UPSCALERS.iter().find(|(known, _)| *known == id)?;
+    Some(model(id).and_then(|m| {
+        let dir = downloads.join(&m.dest);
+        if m.files.iter().all(|f| f.installed(&dir)) {
+            Ok((dir, *scale))
+        } else {
+            Err("this upscale model isn't downloaded yet: \
+                 open the Upscale settings to download it, or choose another model"
+                .into())
+        }
+    }))
 }
 
 /// `raw.githubusercontent.com/o/r/rev/path` → `github.com/o/r/blob/rev/path`
@@ -112,7 +158,7 @@ pub fn status(downloads: &Path, id: &str) -> Result<ModelStatus, String> {
     let dir = downloads.join(&m.dest);
     Ok(ModelStatus {
         id: id.to_owned(),
-        installed: m.files.iter().all(|f| complete(&dir, f)),
+        installed: m.files.iter().all(|f| f.installed(&dir)),
         bytes: m.files.iter().map(|f| f.size).sum(),
         license: m.license,
         license_url: m.license_url,
@@ -129,7 +175,7 @@ pub async fn download(
 ) -> Result<(), String> {
     let m = model(id)?;
     let done_dir = downloads.join(&m.dest);
-    if m.files.iter().all(|f| complete(&done_dir, f)) {
+    if m.files.iter().all(|f| f.installed(&done_dir)) {
         return Ok(());
     }
     let part = downloads.join(format!("{}.partial", m.dest));
@@ -167,7 +213,21 @@ pub async fn download(
         done += f.size;
     }
 
-    // Every file verified: swap the finished folder in.
+    for f in &m.files {
+        let Some((kind, stem)) = f.convert.clone() else {
+            continue;
+        };
+        let (src, dir) = (part.join(&f.name), part.clone());
+        tokio::task::spawn_blocking(move || {
+            fs_convert::convert::run(&kind, &src, &dir, &stem)
+                .map_err(|e| format!("can't convert the model: {e:#}"))?;
+            std::fs::remove_file(&src).map_err(|e| format!("can't remove {}: {e}", src.display()))
+        })
+        .await
+        .map_err(|e| format!("can't convert the model: {e}"))??;
+    }
+
+    // Every file verified (and converted): swap the finished folder in.
     if done_dir.exists() {
         tokio::fs::remove_dir_all(&done_dir)
             .await
@@ -275,6 +335,55 @@ mod tests {
             model("realesrgan").is_err(),
             "bundled models aren't downloadable"
         );
+    }
+
+    #[test]
+    fn manifest_lists_the_film_upscaler() {
+        for (id, _) in UPSCALERS {
+            let m = model(id).expect("on demand");
+            assert!(m.license.contains("non-commercial"));
+            assert!(
+                m.license_url.starts_with("https://github.com/"),
+                "{}",
+                m.license_url
+            );
+            assert!(
+                m.files
+                    .iter()
+                    .any(|f| f.convert.as_ref().is_some_and(|(_, stem)| stem == "model")),
+                "converts to model.param and model.bin, which the engine loads"
+            );
+        }
+        let nowhere = Path::new("/nonexistent");
+        assert!(matches!(upscaler(nowhere, "liveaction-v1"), Some(Err(_))));
+        assert!(upscaler(nowhere, "realesrgan-x4plus").is_none());
+        assert!(upscaler(nowhere, "codeformer").is_none(), "not an upscaler");
+    }
+
+    /// The real download and conversion (9 MB): `cargo test -p framescale -- --ignored`.
+    #[test]
+    #[ignore = "network, 9 MB"]
+    fn real_upscaler_download() {
+        let dir = std::env::temp_dir().join(format!("fs-dl-up-{}", std::process::id()));
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let cancel = AtomicBool::new(false);
+        rt.block_on(download(&dir, "liveaction-v1", &cancel, |_| {}))
+            .expect("download");
+        assert!(status(&dir, "liveaction-v1").expect("status").installed);
+        let (at, scale) = upscaler(&dir, "liveaction-v1")
+            .expect("known")
+            .expect("installed");
+        assert_eq!(scale, 2);
+        let names: std::collections::BTreeSet<String> = std::fs::read_dir(&at)
+            .expect("folder")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let want = ["README.md", "model.bin", "model.param"].map(String::from);
+        assert_eq!(names, want.into(), "the checkpoint isn't kept");
+        std::fs::remove_file(at.join("model.bin")).expect("remove");
+        assert!(!status(&dir, "liveaction-v1").expect("status").installed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real download (≈189 MB from GitHub): `cargo test -p framescale -- --ignored`.

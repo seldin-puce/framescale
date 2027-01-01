@@ -7,4 +7,10 @@ export type StageConfig = { "kind": "deinterlace", sendField: boolean, } | { "ki
  * (realesr-general-x4v3: 0 keeps grain, 1 removes the most). `None`:
  * the model's default.
  */
-denoise: number | null, } | { "kind": "faceFix", model: ModelRef, fidelity: number, } | { "kind": "interpolate", model: ModelRef, factor: number, sceneThreshold: number, };
+denoise: number | null, 
+/**
+ * AI strength 0–1: how much of the model's result to keep, mixed
+ * with a plain Lanczos resize of the same picture (0 is only the
+ * resize). `None`: 1, the model's result as it is.
+ */
+aiStrength?: number, } | { "kind": "faceFix", model: ModelRef, fidelity: number, } | { "kind": "interpolate", model: ModelRef, factor: number, sceneThreshold: number, };

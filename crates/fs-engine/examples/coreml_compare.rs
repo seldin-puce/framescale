@@ -55,6 +55,7 @@ fn main() {
             },
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }],
         scene_cuts: vec![],
         in_width: w,

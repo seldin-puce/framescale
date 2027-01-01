@@ -170,16 +170,21 @@ fn tile_of(t: &Planar, pad: usize) -> u32 {
 
 impl Sr {
     /// `slots` tiles in flight: 2 on a GPU (one uploads and downloads while
-    /// the other computes), one per CPU worker otherwise.
+    /// the other computes), one per CPU worker otherwise. `strength` below 1
+    /// mixes the result with a plain Lanczos resize (AI strength).
     fn new(
         model: UniquePtr<ffi::Model>,
         native: usize,
         target: usize,
         align: usize,
         slots: usize,
+        strength: f32,
     ) -> Result<Self, EngineError> {
         let model = Arc::new(model);
         let run = move |t: &Planar, _: Option<&SideInputs>| -> Result<Planar, EngineError> {
+            if strength <= 0.0 {
+                return Ok(planar::lanczos(t, target));
+            }
             // Odd frame sizes: repeat the last row/column, crop it after.
             let (w, h) = (t.w.next_multiple_of(align), t.h.next_multiple_of(align));
             let padded;
@@ -210,11 +215,13 @@ impl Sr {
             // GPU runs the next tile. Whole input pixels map to whole output
             // pixels at both scales, so this equals downscaling the stitched
             // frame (which kept the GPU idle for a third of every frame).
-            Ok(if native == target {
+            let mut o = if native == target {
                 o
             } else {
                 planar::area_resample(&o, t.w * target, t.h * target)
-            })
+            };
+            planar::mix_with_lanczos(t, &mut o, target, strength);
+            Ok(o)
         };
         Ok(Self {
             engine: ThreadedEngine::spawn("upscale", slots, Arc::new(run))?,
@@ -945,7 +952,12 @@ impl NcnnBackend {
                         models, downloads, *fidelity, &device, threads,
                     )?);
                 }
-                StageConfig::Upscale { model, scale, .. } if model.path.is_some() => {
+                StageConfig::Upscale {
+                    model,
+                    scale,
+                    ai_strength,
+                    ..
+                } if model.path.is_some() => {
                     let dir = Path::new(model.path.as_deref().unwrap_or_default());
                     let native = usize::from(model.native_scale.ok_or_else(|| {
                         EngineError::ModelNotFound(format!("{}: no scale recorded", model.id))
@@ -967,12 +979,14 @@ impl NcnnBackend {
                     let pool = if native == 2 * target { 2 } else { 1 };
                     nets.push(format!("upscale:{}:x{target}", model.id));
                     let net = load_sr(&device, threads, &param, &bin, pool)?;
-                    sr = Some(Sr::new(net, native / pool, target, align, slots)?);
+                    let strength = ai_strength.unwrap_or(1.0);
+                    sr = Some(Sr::new(net, native / pool, target, align, slots, strength)?);
                 }
                 StageConfig::Upscale {
                     model,
                     scale,
                     denoise,
+                    ai_strength,
                 } => {
                     let target = usize::from(*scale);
                     let (param, bin, native) = resolve_sr(models, &model.id, target)?;
@@ -994,7 +1008,8 @@ impl NcnnBackend {
                     } else {
                         1
                     };
-                    sr = Some(Sr::new(net, native / pool, target, align, slots)?);
+                    let strength = ai_strength.unwrap_or(1.0);
+                    sr = Some(Sr::new(net, native / pool, target, align, slots, strength)?);
                 }
                 StageConfig::Interpolate { model, .. } => {
                     if model.path.is_some() {

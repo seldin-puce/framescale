@@ -227,7 +227,7 @@ fn models_ready(state: &AppState, pipeline: &fs_types::PipelineSpec) -> R<()> {
     Ok(())
 }
 
-/// Is an on-demand model (CodeFormer) downloaded? Also its size and license.
+/// Is an on-demand model (CodeFormer, 2xLiveActionV1) downloaded? Also its size and license.
 #[tauri::command]
 pub fn model_status(state: S<'_>, id: String) -> R<fs_types::ModelStatus> {
     crate::downloads::status(&state.paths.downloads, &id).map_err(|e| err("modelStatus", e))
@@ -796,7 +796,7 @@ pub fn list_custom_models(state: S<'_>) -> Vec<crate::custom_models::CustomModel
     crate::custom_models::list(&state.paths.downloads)
 }
 
-/// Import an ESRGAN or Compact checkpoint the user picked.
+/// Import an ESRGAN, Compact or SPAN checkpoint the user picked.
 #[tauri::command]
 pub async fn import_model(state: S<'_>, path: String) -> R<crate::custom_models::CustomModel> {
     let downloads = state.paths.downloads.clone();

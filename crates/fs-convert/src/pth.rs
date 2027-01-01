@@ -347,6 +347,65 @@ pub(crate) fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
+/// The stretch of a storage of `stored` elements a tensor's view covers:
+/// (first element, length). `None` when it reaches outside, or repeats
+/// elements beyond what's stored (a tiny file claiming a huge tensor).
+fn window(
+    offset: usize,
+    shape: &[usize],
+    stride: &[usize],
+    stored: usize,
+) -> Option<(usize, usize)> {
+    let numel = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d))?;
+    if shape.len() != stride.len() || numel > stored {
+        return None;
+    }
+    if numel == 0 {
+        return Some((0, 0));
+    }
+    let last = shape.iter().zip(stride).try_fold(0usize, |at, (&d, &s)| {
+        at.checked_add((d - 1).checked_mul(s)?)
+    })?;
+    let len = last.checked_add(1)?;
+    (offset.checked_add(len)? <= stored).then_some((offset, len))
+}
+
+/// A view's elements in row-major order. Most tensors are stored that way
+/// already; some (a permuted one saved as it was, as in SPAN checkpoints)
+/// are only reachable through their strides.
+fn in_order(stored: Vec<f32>, shape: &[usize], stride: &[usize]) -> Vec<f32> {
+    let mut expect = 1;
+    let plain = shape.iter().zip(stride).rev().all(|(&d, &s)| {
+        let ok = d <= 1 || s == expect;
+        expect *= d;
+        ok
+    });
+    if plain || stored.is_empty() {
+        return stored;
+    }
+    let mut out = Vec::with_capacity(shape.iter().product());
+    let mut index = vec![0usize; shape.len()];
+    let mut at = 0;
+    loop {
+        out.push(stored[at]);
+        // Count up, last dimension fastest.
+        let mut d = shape.len();
+        loop {
+            if d == 0 {
+                return out;
+            }
+            d -= 1;
+            index[d] += 1;
+            at += stride[d];
+            if index[d] < shape[d] {
+                break;
+            }
+            at -= index[d] * stride[d];
+            index[d] = 0;
+        }
+    }
+}
+
 /// Load every tensor of a `.pth` state dict. A checkpoint that wraps the
 /// weights (`{"params_ema": …}`, `{"params": …}`, `{"state_dict": …}`,
 /// `{"model": …}`) is unwrapped.
@@ -399,22 +458,14 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, Tensor>> {
         else {
             continue;
         };
-        let numel: usize = shape.iter().product();
-        let mut contiguous = vec![1usize; shape.len()];
-        for d in (0..shape.len().saturating_sub(1)).rev() {
-            contiguous[d] = contiguous[d + 1] * shape[d + 1];
-        }
-        if numel > 1 && stride != contiguous {
-            bail!("{name}: non-contiguous tensor (stride {stride:?})");
-        }
         let mut raw = Vec::new();
         zip.by_name(&format!("{prefix}data/{key}"))
             .with_context(|| format!("{name}: storage {key} missing"))?
             .read_to_end(&mut raw)?;
         let width = if dtype == Dtype::F32 { 4 } else { 2 };
-        let bytes = raw
-            .get(offset * width..(offset + numel) * width)
+        let (at, len) = window(offset, &shape, &stride, raw.len() / width)
             .with_context(|| format!("{name}: storage too short"))?;
+        let bytes = &raw[at * width..(at + len) * width];
         let data: Vec<f32> = match dtype {
             Dtype::F32 => bytes
                 .as_chunks::<4>()
@@ -435,6 +486,7 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, Tensor>> {
                 .map(|b| f32::from_bits(u32::from(u16::from_le_bytes(*b)) << 16))
                 .collect(),
         };
+        let data = in_order(data, &shape, &stride);
         out.insert(name, Tensor { shape, data });
     }
     if out.is_empty() {
@@ -454,6 +506,23 @@ mod tests {
         assert_eq!(f16_to_f32(0x0000), 0.0);
         assert_eq!(f16_to_f32(0x0001), 2f32.powi(-24));
         assert_eq!(f16_to_f32(0x7bff), 65504.0);
+    }
+
+    #[test]
+    fn reads_permuted_tensors() {
+        // 2×3 stored row by row, and its 3×2 transpose as a view of it.
+        let stored: Vec<f32> = (0..6).map(|v| v as f32).collect();
+        assert_eq!(in_order(stored.clone(), &[2, 3], &[3, 1]), stored);
+        assert_eq!(
+            in_order(stored, &[3, 2], &[1, 3]),
+            [0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
+        );
+        assert_eq!(window(4, &[3, 2], &[1, 3], 10), Some((4, 6)));
+        assert_eq!(window(5, &[3, 2], &[1, 3], 10), None, "past the end");
+        assert_eq!(window(0, &[9], &[0], 1), None, "repeats one element");
+        assert_eq!(window(usize::MAX, &[2], &[1], 10), None);
+        assert_eq!(window(0, &[2], &[usize::MAX], 10), None);
+        assert_eq!(window(3, &[], &[], 4), Some((3, 1)), "scalar");
     }
 
     #[test]

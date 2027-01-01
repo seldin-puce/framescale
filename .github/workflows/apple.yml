@@ -2,7 +2,8 @@ name: Apple backend
 
 # Builds and checks the Core ML backend (crates/fs-engine/src/apple.rs), which
 # only compiles on macOS, converts General v3 with scripts/convert_coreml.py,
-# and compares Core ML with ncnn on the same frames. The runner is a VM:
+# compares Core ML with ncnn on the same frames, and runs every model on ncnn,
+# which macOS uses for all but General v3. The runner is a VM:
 # its numbers check correctness, not speed. The uploaded bundle runs the same
 # comparison on a real Mac (README inside).
 
@@ -45,6 +46,11 @@ jobs:
 
       - name: Models (ncnn, and the .pth checkpoints)
         run: cargo xtask models
+
+      # Only General v3 has a Core ML version. The default upscaler and all the
+      # others run on ncnn; without Vulkan in the VM, this tests its ARM code.
+      - name: Real models on ncnn
+        run: cargo test -p fs-engine --features ncnn --release --test ncnn_models -- --nocapture
 
       - name: Core ML models (General v3 ×2, ×4)
         env:

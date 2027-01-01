@@ -103,6 +103,12 @@ pub enum StageConfig {
         /// the model's default.
         #[serde(default)]
         denoise: Option<f32>,
+        /// AI strength 0–1: how much of the model's result to keep, mixed
+        /// with a plain Lanczos resize of the same picture (0 is only the
+        /// resize). `None`: 1, the model's result as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ai_strength: Option<f32>,
     },
     FaceFix {
         model: ModelRef,
@@ -229,6 +235,12 @@ impl PipelineSpec {
                 StageConfig::Upscale {
                     denoise: Some(d), ..
                 } if !(0.0..=1.0).contains(d) => errs.push(bad("denoise must be between 0 and 1")),
+                StageConfig::Upscale {
+                    ai_strength: Some(s),
+                    ..
+                } if !(0.0..=1.0).contains(s) => {
+                    errs.push(bad("AI strength must be between 0 and 1"))
+                }
                 StageConfig::FaceFix { fidelity, .. } if !(0.0..=1.0).contains(fidelity) => {
                     errs.push(bad("fidelity must be within 0–1"))
                 }
@@ -573,6 +585,7 @@ mod tests {
                     model: m(),
                     scale: 4,
                     denoise: None,
+                    ai_strength: None,
                 },
                 StageConfig::Interpolate {
                     model: m(),
@@ -597,11 +610,13 @@ mod tests {
                     model: m(),
                     scale: 4,
                     denoise: None,
+                    ai_strength: None,
                 },
                 StageConfig::Upscale {
                     model: m(),
                     scale: 4,
                     denoise: None,
+                    ai_strength: None,
                 },
             ],
             ..Default::default()
@@ -616,6 +631,40 @@ mod tests {
         assert!(
             errs.iter()
                 .any(|e| matches!(e, PipelineError::InvalidParameter { .. }))
+        );
+    }
+
+    #[test]
+    fn ai_strength_is_a_share() {
+        let with = |ai_strength| PipelineSpec {
+            stages: vec![StageConfig::Upscale {
+                model: m(),
+                scale: 2,
+                denoise: None,
+                ai_strength,
+            }],
+            ..Default::default()
+        };
+        for ok in [None, Some(0.0), Some(0.6), Some(1.0)] {
+            assert!(with(ok).validate().is_ok(), "{ok:?}");
+        }
+        for bad in [-0.1, 1.1, f32::NAN] {
+            assert!(with(Some(bad)).validate().is_err(), "{bad}");
+        }
+        // Jobs and presets saved before it existed still load, at full strength.
+        let old = r#"{"kind":"upscale","model":{"id":"x","path":null},"scale":2,"denoise":null}"#;
+        let stage: StageConfig = serde_json::from_str(old).expect("old stage");
+        assert!(matches!(
+            stage,
+            StageConfig::Upscale {
+                ai_strength: None,
+                ..
+            }
+        ));
+        assert!(
+            !serde_json::to_string(&stage)
+                .expect("json")
+                .contains("aiStrength")
         );
     }
 

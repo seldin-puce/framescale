@@ -585,6 +585,202 @@ pub fn rrdb(t: &BTreeMap<String, Tensor>, dir: &Path, stem: &str) -> Result<()> 
     m.g.write(dir, stem)
 }
 
+/// The plain 3×3 convolution a SPAN `Conv3XC` block stands for:
+/// (weights, bias, out, in). Training splits it into 1×1 → 3×3 → 1×1 plus a
+/// 1×1 skip; the sum of both paths is one 3×3 convolution. Checkpoints keep
+/// the fused copy (`eval_conv`) too, but it can be stale, so it's only used
+/// when the parts are missing.
+fn conv3xc(t: &BTreeMap<String, Tensor>, p: &str) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
+    let pair = |k: &str| -> Result<(&Tensor, &Tensor)> {
+        Ok((
+            get(t, &format!("{p}.{k}.weight"))?,
+            get(t, &format!("{p}.{k}.bias"))?,
+        ))
+    };
+    if !t.contains_key(&format!("{p}.sk.weight")) {
+        let (w, b) = pair("eval_conv")?;
+        ensure!(
+            w.shape.len() == 4 && w.shape[2..] == [3, 3] && b.data.len() == w.shape[0],
+            "{p}: 3×3 conv expected"
+        );
+        return Ok((w.data.clone(), b.data.clone(), w.shape[0], w.shape[1]));
+    }
+    let (sk, sk_b) = pair("sk")?;
+    let ((w1, b1), (w2, b2), (w3, b3)) = (pair("conv.0")?, pair("conv.1")?, pair("conv.2")?);
+    ensure!(
+        [sk, w1, w2, w3].iter().all(|w| w.shape.len() == 4),
+        "{p}: convolutions expected"
+    );
+    let (out, inp) = (sk.shape[0], sk.shape[1]);
+    let (mid1, mid2) = (w1.shape[0], w2.shape[0]);
+    ensure!(
+        sk.shape[2..] == [1, 1]
+            && w1.shape == [mid1, inp, 1, 1]
+            && w2.shape == [mid2, mid1, 3, 3]
+            && w3.shape == [out, mid2, 1, 1]
+            && b1.data.len() == mid1
+            && b2.data.len() == mid2
+            && b3.data.len() == out
+            && sk_b.data.len() == out,
+        "{p}: unexpected SPAN convolution shapes"
+    );
+    // w2 ∘ w1: [mid2, inp, 9], and its bias.
+    let mut w = vec![0f64; mid2 * inp * 9];
+    let mut b = vec![0f64; mid2];
+    for m2 in 0..mid2 {
+        b[m2] = f64::from(b2.data[m2]);
+        for m1 in 0..mid1 {
+            let k = &w2.data[(m2 * mid1 + m1) * 9..][..9];
+            b[m2] += k.iter().map(|&v| f64::from(v)).sum::<f64>() * f64::from(b1.data[m1]);
+            for i in 0..inp {
+                let a = f64::from(w1.data[m1 * inp + i]);
+                for (d, &v) in w[(m2 * inp + i) * 9..][..9].iter_mut().zip(k) {
+                    *d += a * f64::from(v);
+                }
+            }
+        }
+    }
+    // w3 ∘ that, plus the skip in the centre.
+    let mut fw = vec![0f32; out * inp * 9];
+    let mut fb = vec![0f32; out];
+    for o in 0..out {
+        let mut row = vec![0f64; inp * 9];
+        let mut bias = f64::from(b3.data[o]) + f64::from(sk_b.data[o]);
+        for m2 in 0..mid2 {
+            let a = f64::from(w3.data[o * mid2 + m2]);
+            bias += a * b[m2];
+            for (d, v) in row.iter_mut().zip(&w[m2 * inp * 9..][..inp * 9]) {
+                *d += a * v;
+            }
+        }
+        for i in 0..inp {
+            row[i * 9 + 4] += f64::from(sk.data[o * inp + i]);
+        }
+        for (d, v) in fw[o * inp * 9..].iter_mut().zip(&row) {
+            *d = *v as f32;
+        }
+        fb[o] = bias as f32;
+    }
+    Ok((fw, fb, out, inp))
+}
+
+/// SPAN's input normalization (`(x − mean) · range`), for checkpoints
+/// trained with it: those without a `no_norm` entry.
+const SPAN_MEAN: [f32; 3] = [0.4488, 0.4371, 0.4040];
+const SPAN_RANGE: f32 = 255.0;
+
+/// SPAN (Swift Parameter-free Attention Network): a 3×3 conv, attention
+/// blocks of three 3×3 convs each (SiLU between them; the third's output
+/// makes its own attention map), then the concatenated first, last and two
+/// inner features → PixelShuffle. Blobs: `data` (RGB 0–1) → `output`.
+pub fn span(t: &BTreeMap<String, Tensor>, dir: &Path, stem: &str) -> Result<()> {
+    let blocks = (1..)
+        .take_while(|i| {
+            ["sk", "eval_conv"]
+                .iter()
+                .any(|k| t.contains_key(&format!("block_{i}.c1_r.{k}.weight")))
+        })
+        .count();
+    ensure!(blocks == 6, "not a SPAN checkpoint ({blocks} blocks)");
+    let up = get(t, "upsampler.0.weight")?;
+    let scale = span_scale(t).context("SPAN output channels aren't 3·s²")?;
+    let mut m = Net {
+        t,
+        g: Graph::default(),
+        n: 0,
+    };
+    m.g.layer("Input", "input", &[], &["data"], "");
+    let conv = |m: &mut Net<'_>, x: &str, p: &str| -> Result<String> {
+        let (w, b, out, _) = conv3xc(t, p)?;
+        Ok(m.conv(x, out, 3, 1, 1, 1, &w, Some(&b)))
+    };
+    let unary = |m: &mut Net<'_>, kind: &str, x: &str, params: &str| -> String {
+        let y = m.blob("a");
+        let name = m.blob("act");
+        m.g.layer(kind, &name, &[x], &[&y], params);
+        y
+    };
+
+    let (mut w, mut b, ch, inp) = conv3xc(t, "conv_1")?;
+    ensure!(inp == 3, "SPAN: {inp} input channels (3 expected)");
+    if !t.contains_key("no_norm") {
+        // Fold the normalization into the first convolution.
+        for o in 0..ch {
+            for (i, mean) in SPAN_MEAN.iter().enumerate() {
+                let k = &mut w[(o * 3 + i) * 9..][..9];
+                k.iter_mut().for_each(|v| *v *= SPAN_RANGE);
+                b[o] -= mean * k.iter().sum::<f32>();
+            }
+        }
+    }
+    let first = m.conv("data", ch, 3, 1, 1, 1, &w, Some(&b));
+    let (mut x, first) = m.split(&first);
+    let (mut after_1, mut inner) = (String::new(), String::new());
+    for i in 1..=blocks {
+        let p = format!("block_{i}");
+        let (x_in, x_skip) = m.split(&x);
+        let c1 = conv(&mut m, &x_in, &format!("{p}.c1_r"))?;
+        let mut c1 = unary(&mut m, "Swish", &c1, "");
+        if i == blocks {
+            // The official code activates in place, so the inner feature it
+            // hands on is the activated one.
+            let (a, keep) = m.split(&c1);
+            (c1, inner) = (a, keep);
+        }
+        let c2 = conv(&mut m, &c1, &format!("{p}.c2_r"))?;
+        let c2 = unary(&mut m, "Swish", &c2, "");
+        let c3 = conv(&mut m, &c2, &format!("{p}.c3_r"))?;
+        let (c3, c3_att) = m.split(&c3);
+        let att = unary(&mut m, "Sigmoid", &c3_att, "");
+        let att = unary(&mut m, "BinaryOp", &att, "0=1 1=1 2=5.000000e-01");
+        let sum = m.binary(&c3, &x_skip, 0);
+        x = m.binary(&sum, &att, 2);
+        if i == 1 {
+            let (a, keep) = m.split(&x);
+            (x, after_1) = (a, keep);
+        }
+    }
+    let last = conv(&mut m, &x, "conv_2")?;
+    let cat = m.blob("cat");
+    m.g.layer(
+        "Concat",
+        "features",
+        &[&first, &last, &after_1, &inner],
+        &[&cat],
+        "0=0",
+    );
+    let (cw, cb) = (get(t, "conv_cat.weight")?, get(t, "conv_cat.bias")?);
+    ensure!(
+        cw.shape == [ch, 4 * ch, 1, 1] && cb.data.len() == ch,
+        "SPAN conv_cat: unexpected shape {:?}",
+        cw.shape
+    );
+    let x = m.conv(&cat, ch, 1, 1, 0, 1, &cw.data, Some(&cb.data));
+    let ub = get(t, "upsampler.0.bias")?;
+    ensure!(
+        up.shape[1..] == [ch, 3, 3] && ub.data.len() == up.shape[0],
+        "SPAN upsampler: unexpected shape {:?}",
+        up.shape
+    );
+    let x = m.conv(&x, up.shape[0], 3, 1, 1, 1, &up.data, Some(&ub.data));
+    m.g.layer(
+        "PixelShuffle",
+        "shuffle",
+        &[&x],
+        &["output"],
+        &format!("0={scale}"),
+    );
+    m.g.write(dir, stem)
+}
+
+/// The scale a SPAN checkpoint makes, if it makes RGB at ×1–×4.
+pub fn span_scale(t: &BTreeMap<String, Tensor>) -> Option<usize> {
+    let up = t.get("upsampler.0.weight")?;
+    (up.shape.len() == 4)
+        .then(|| (1..=4).find(|s| 3 * s * s == up.shape[0]))
+        .flatten()
+}
+
 /// Run the named converter on a downloaded checkpoint.
 pub fn run(kind: &str, pth: &Path, dir: &Path, stem: &str) -> Result<()> {
     let tensors = crate::pth::load(pth)?;
@@ -592,13 +788,87 @@ pub fn run(kind: &str, pth: &Path, dir: &Path, stem: &str) -> Result<()> {
         "srvgg" => srvgg(&tensors, dir, stem),
         "nafnet" => nafnet(&tensors, dir, stem),
         "rrdb" => rrdb(&tensors, dir, stem),
+        "span" => span(&tensors, dir, stem),
         _ => bail!("unknown converter `{kind}`"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::f32_to_f16;
+    use super::*;
+
+    /// A fused `Conv3XC` must give what its parts give, pixel by pixel.
+    #[test]
+    fn fuses_span_convolutions() {
+        let (inp, out, mid) = (2usize, 3usize, 4usize);
+        let mut seed = 1u32;
+        let mut tensor = |shape: &[usize]| {
+            let data = (0..shape.iter().product::<usize>())
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) as f32 / 65_536.0 - 0.5
+                })
+                .collect();
+            Tensor {
+                shape: shape.to_vec(),
+                data,
+            }
+        };
+        let mut t = BTreeMap::new();
+        for (k, o, i, n) in [
+            ("sk", out, inp, 1),
+            ("conv.0", mid, inp, 1),
+            ("conv.1", mid, mid, 3),
+            ("conv.2", out, mid, 1),
+        ] {
+            t.insert(format!("c.{k}.weight"), tensor(&[o, i, n, n]));
+            t.insert(format!("c.{k}.bias"), tensor(&[o]));
+        }
+        // One output pixel over a 3×3 input patch, `[i][9]`.
+        let patch = tensor(&[inp, 9]).data;
+        let at = |k: &str| {
+            (
+                &t[&format!("c.{k}.weight")].data,
+                &t[&format!("c.{k}.bias")].data,
+            )
+        };
+        let (w1, b1) = at("conv.0");
+        let (w2, b2) = at("conv.1");
+        let (w3, b3) = at("conv.2");
+        let (sk, skb) = at("sk");
+        let hidden: Vec<f32> = (0..mid * 9)
+            .map(|n| {
+                let (m, px) = (n / 9, n % 9);
+                b1[m]
+                    + (0..inp)
+                        .map(|i| w1[m * inp + i] * patch[i * 9 + px])
+                        .sum::<f32>()
+            })
+            .collect();
+        let second: Vec<f32> = (0..mid)
+            .map(|m| {
+                b2[m]
+                    + (0..mid * 9)
+                        .map(|n| w2[m * mid * 9 + n] * hidden[n])
+                        .sum::<f32>()
+            })
+            .collect();
+        let (w, b, o, i) = conv3xc(&t, "c").expect("fuse");
+        assert_eq!((o, i), (out, inp));
+        for o in 0..out {
+            let parts = b3[o]
+                + (0..mid).map(|m| w3[o * mid + m] * second[m]).sum::<f32>()
+                + skb[o]
+                + (0..inp)
+                    .map(|i| sk[o * inp + i] * patch[i * 9 + 4])
+                    .sum::<f32>();
+            let fused = b[o]
+                + (0..inp * 9)
+                    .map(|n| w[o * inp * 9 + n] * patch[n])
+                    .sum::<f32>();
+            assert!((parts - fused).abs() < 1e-4, "{parts} vs {fused}");
+        }
+    }
 
     #[test]
     fn half_rounding() {

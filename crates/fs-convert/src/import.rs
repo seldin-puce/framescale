@@ -1,8 +1,8 @@
 //! Import a user's upscaling model: read the checkpoint (never executing it),
 //! recognise the architecture and scale, and write an ncnn model.
 //!
-//! Supported: Real-ESRGAN's compact SRVGGNet ("Compact", ×1–×4) and
-//! ESRGAN's RRDBNet (×1, ×2, ×4), in both key layouts: Real-ESRGAN's
+//! Supported: Real-ESRGAN's compact SRVGGNet ("Compact", ×1–×4), SPAN
+//! (×1–×4) and ESRGAN's RRDBNet (×1, ×2, ×4), in both key layouts: Real-ESRGAN's
 //! (`conv_first`, `body.N.rdbM`) and the original ESRGAN's (`model.0`,
 //! `model.1.sub.N.RDBM`), which most community models use.
 
@@ -21,6 +21,8 @@ pub enum Arch {
     Compact,
     /// RRDBNet.
     Esrgan,
+    /// SPAN.
+    Span,
 }
 
 impl Arch {
@@ -28,6 +30,7 @@ impl Arch {
         match self {
             Self::Compact => "Compact",
             Self::Esrgan => "ESRGAN",
+            Self::Span => "SPAN",
         }
     }
 }
@@ -138,6 +141,14 @@ fn identify(t: &BTreeMap<String, Tensor>) -> Result<Imported> {
             scale: scale as u8,
         });
     }
+    if t.contains_key("block_1.c1_r.sk.weight") || t.contains_key("block_1.c1_r.eval_conv.weight") {
+        let scale = convert::span_scale(t)
+            .context("this SPAN model doesn't make 3-channel colour at ×1–×4")?;
+        return Ok(Imported {
+            arch: Arch::Span,
+            scale: scale as u8,
+        });
+    }
     let prelu = t.get("body.1.weight").is_some_and(|w| w.shape.len() == 1);
     if t.contains_key("body.0.weight") && prelu {
         let convs = (0..)
@@ -155,8 +166,6 @@ fn identify(t: &BTreeMap<String, Tensor>) -> Result<Imported> {
     let has = |p: &str| t.keys().any(|k| k.contains(p));
     let guess = if has("layers.0.residual_group") || has("residual_group.blocks") {
         Some("SwinIR or HAT")
-    } else if has("block_1.c1_r") {
-        Some("SPAN")
     } else if has("layers.0.blocks") {
         Some("DAT")
     } else if has("residual_layer") {
@@ -166,10 +175,10 @@ fn identify(t: &BTreeMap<String, Tensor>) -> Result<Imported> {
     };
     match guess {
         Some(g) => bail!(
-            "this looks like a {g} model; FrameScale can import ESRGAN and Compact (SRVGG) models"
+            "this looks like a {g} model; FrameScale can import ESRGAN, Compact (SRVGG) and SPAN models"
         ),
         None => bail!(
-            "this isn't a model FrameScale recognises; it can import ESRGAN and Compact (SRVGG) models"
+            "this isn't a model FrameScale recognises; it can import ESRGAN, Compact (SRVGG) and SPAN models"
         ),
     }
 }
@@ -184,6 +193,7 @@ pub fn import(src: &Path, dir: &Path) -> Result<Imported> {
     match found.arch {
         Arch::Compact => convert::srvgg(&t, dir, "model"),
         Arch::Esrgan => convert::rrdb(&t, dir, "model"),
+        Arch::Span => convert::span(&t, dir, "model"),
     }
     .context("converting the model")?;
     Ok(found)
@@ -274,6 +284,47 @@ mod tests {
                 scale: 2
             }
         );
+    }
+
+    #[test]
+    fn recognises_span_models() {
+        let ch = 4;
+        let mut t = BTreeMap::new();
+        let mut conv = |name: String, out: usize, inp: usize, k: usize| {
+            t.insert(format!("{name}.weight"), tensor(&[out, inp, k, k]));
+            t.insert(format!("{name}.bias"), tensor(&[out]));
+        };
+        let mut xc = |name: &str, out: usize, inp: usize| {
+            conv(format!("{name}.sk"), out, inp, 1);
+            conv(format!("{name}.conv.0"), 2 * inp, inp, 1);
+            conv(format!("{name}.conv.1"), 2 * out, 2 * inp, 3);
+            conv(format!("{name}.conv.2"), out, 2 * out, 1);
+        };
+        xc("conv_1", ch, 3);
+        for b in 1..=6 {
+            for c in 1..=3 {
+                xc(&format!("block_{b}.c{c}_r"), ch, ch);
+            }
+        }
+        xc("conv_2", ch, ch);
+        conv("conv_cat".into(), ch, 4 * ch, 1);
+        conv("upsampler.0".into(), 12, ch, 3);
+        assert_eq!(
+            identify(&t).expect("span"),
+            Imported {
+                arch: Arch::Span,
+                scale: 2
+            }
+        );
+        let dir = std::env::temp_dir().join(format!("fs-convert-span-{}", std::process::id()));
+        convert::span(&t, &dir, "model").expect("convert");
+        let param = std::fs::read_to_string(dir.join("model.param")).expect("param");
+        // 1 + 6·3 + 1 three-by-threes, the 1×1 and the upsampler.
+        assert_eq!(param.matches("Convolution ").count(), 22, "{param}");
+        assert_eq!(param.matches("Swish").count(), 12);
+        let _ = std::fs::remove_dir_all(&dir);
+        t.insert("upsampler.0.weight".into(), tensor(&[16, ch, 3, 3]));
+        assert!(identify(&t).is_err(), "not RGB");
     }
 
     #[test]

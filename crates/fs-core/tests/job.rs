@@ -90,6 +90,7 @@ async fn full_job_with_hard_pause_and_resume() {
                 model: m,
                 scale: 2,
                 denoise: None,
+                ai_strength: None,
             }],
             ..Default::default()
         },

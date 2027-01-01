@@ -225,6 +225,34 @@ dest    = "codeformer"
 ondemand = true
 size    = 1717
 
+# 2xLiveActionV1 (jcj83429, SPAN architecture): a ×2 upscaler trained on film
+# and digital video that cleans up compression but, on purpose, not grain.
+# CC BY-NC-SA 4.0: NON-COMMERCIAL use only, so, like CodeFormer, it isn't in
+# the installers (`ondemand`): the app downloads it after showing the license.
+# The README is the author's license and attribution notice. The app converts
+# the checkpoint to ncnn itself (`convert`, fs-convert; the file is read as
+# data, never executed).
+[[models]]
+id      = "liveaction-v1"
+license = "CC-BY-NC-SA-4.0 (non-commercial)"
+url     = "https://raw.githubusercontent.com/jcj83429/upscaling/f73a3a02874360ec6ced18f8bdd8e43b5d7bba57/2xLiveActionV1_SPAN/2xLiveActionV1_SPAN_490000.pth"
+sha256  = "8b166c75831ea7f694d9058ee9c8df8148af8cc1d2b57e69e6581b15cab572f7"
+convert = "span"
+file    = "model"
+dest    = "liveaction-v1"
+ondemand = true
+size    = 8947821
+
+[[models]]
+id      = "liveaction-v1"
+license = "CC-BY-NC-SA-4.0 (non-commercial)"
+url     = "https://raw.githubusercontent.com/jcj83429/upscaling/f73a3a02874360ec6ced18f8bdd8e43b5d7bba57/2xLiveActionV1_SPAN/README.md"
+sha256  = "ed6f831a63c80fbbd9ce5d11c4d3d661c83cb030a20cd579d37b7e97364d735a"
+file    = "README.md"
+dest    = "liveaction-v1"
+ondemand = true
+size    = 2858
+
 [[models]]
 id      = "rife"
 license = "MIT"

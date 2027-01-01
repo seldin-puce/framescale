@@ -90,6 +90,7 @@ fn make_plan(t: &Tools, src: &Path, seg_dir: &Path) -> (RenderPlan, fs_types::Me
             model: reference(),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         },
         StageConfig::Interpolate {
             model: reference(),
@@ -438,6 +439,7 @@ fn a_transport_stream_resumes_bit_exactly() {
             model: reference(),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }];
         // Frames 24 to 144: neither end is a keyframe.
         let trim = Some(Trim {
@@ -637,6 +639,7 @@ fn the_enhancement_layer_is_merged_into_the_picture() {
             model: reference(),
             scale: 2,
             denoise: None,
+            ai_strength: None,
         }];
         let (mut plan, info, _) = lossless_plan(&t, src, &seg_dir, stages, trim, "yuv420p10le");
         assert!(info.video.dovi.is_some_and(|d| d.profile == 7 && d.fel));

@@ -186,6 +186,7 @@ async fn trim_crop_stabilize_to_a_target_size() {
                     model: m,
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 },
             ],
             // 192×108 fits 640×360 at ×3.33: the AI runs ×4 and the encoder resizes.
@@ -327,6 +328,7 @@ fn upscale_x2_hevc(src: &Path, out: &Path, container: Container) -> JobSpec {
                 model: ModelRef::bundled("realesr-animevideov3"),
                 scale: 2,
                 denoise: None,
+                ai_strength: None,
             }],
             ..Default::default()
         },

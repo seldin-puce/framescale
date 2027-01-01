@@ -1,7 +1,11 @@
 //! Run the real engine on one image or a few raw frames (RGB24, back to back),
 //! e.g. for website before/after pictures and demo videos:
 //!
-//!   enhance_image <in.rgb> <width> <height> <out.rgb> [--denoise ID LEVEL] [--upscale ID SCALE] [--noise 0-1] [--facefix FIDELITY]
+//!   enhance_image <in.rgb> <width> <height> <out.rgb> [--denoise ID LEVEL] [--upscale ID SCALE] [--noise 0-1] [--strength 0-1] [--facefix FIDELITY]
+//!
+//! `--upscale DIR SCALE` runs a converted model (`model.param`, `model.bin`)
+//! from a folder at the scale it was trained for, e.g.
+//! `target/ondemand-models/liveaction-v1 2`.
 //!
 //! Uses the first Vulkan GPU, or the CPU. Models come from `FS_MODELS` or the
 //! bundled resources folder.
@@ -17,7 +21,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 5 {
         eprintln!(
-            "usage: enhance_image <in.rgb> <w> <h> <out.rgb> [--denoise ID LEVEL] [--upscale ID SCALE] [--noise 0-1] [--facefix FIDELITY]"
+            "usage: enhance_image <in.rgb> <w> <h> <out.rgb> [--denoise ID LEVEL] [--upscale ID SCALE] [--noise 0-1] [--strength 0-1] [--facefix FIDELITY]"
         );
         std::process::exit(2);
     }
@@ -35,11 +39,29 @@ fn main() {
                 model: model(&a[i + 1]),
                 strength: a[i + 2].parse().expect("level"),
             }),
-            "--upscale" => stages.push(StageConfig::Upscale {
-                model: model(&a[i + 1]),
-                scale: a[i + 2].parse().expect("scale"),
-                denoise: None,
-            }),
+            "--upscale" => {
+                let scale = a[i + 2].parse().expect("scale");
+                let folder = PathBuf::from(&a[i + 1]).join("model.param").is_file();
+                stages.push(StageConfig::Upscale {
+                    model: ModelRef {
+                        path: folder.then(|| a[i + 1].clone()),
+                        native_scale: folder.then_some(scale),
+                        ..model(&a[i + 1])
+                    },
+                    scale,
+                    denoise: None,
+                    ai_strength: None,
+                });
+            }
+            "--strength" => {
+                // AI strength (0–1) for the last Upscale stage.
+                let v: f32 = a[i + 1].parse().expect("strength");
+                if let Some(StageConfig::Upscale { ai_strength, .. }) = stages.last_mut() {
+                    *ai_strength = Some(v);
+                }
+                i += 2;
+                continue;
+            }
             "--noise" => {
                 // Noise removal (0–1) for the last Upscale stage (General v3).
                 let v: f32 = a[i + 1].parse().expect("noise");

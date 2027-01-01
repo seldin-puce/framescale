@@ -1,5 +1,6 @@
 //! `cargo run --release -p fs-engine --features ncnn --example bench [-- <device-index>…]`
 //! Real-model throughput per device (synthetic frames; inference + conversion, no I/O).
+//! `FS_BENCH=text` runs only the cases whose label contains it.
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -45,6 +46,15 @@ fn main() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../apps/desktop/src-tauri/resources/models")
         });
+    // On-demand models: FS_DOWNLOADS, or where `cargo xtask models` puts them.
+    let film = std::env::var_os("FS_DOWNLOADS")
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ondemand-models"),
+            PathBuf::from,
+        )
+        .join("liveaction-v1")
+        .to_string_lossy()
+        .into_owned();
     let n = ncnn::init(None);
     let gpus = ncnn::gpus();
     let wanted: Vec<i32> = std::env::args()
@@ -76,6 +86,7 @@ fn main() {
                     model: m("realesr-animevideov3"),
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 },
                 (1920, 1080),
                 6,
@@ -86,6 +97,7 @@ fn main() {
                     model: m("realesrgan-x4plus"),
                     scale: 4,
                     denoise: None,
+                    ai_strength: None,
                 },
                 (960, 540),
                 3,
@@ -96,6 +108,7 @@ fn main() {
                     model: m("realesrgan-x4plus"),
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 },
                 (1920, 1080),
                 2,
@@ -110,11 +123,27 @@ fn main() {
                 6,
             ),
             (
+                "2xLiveAction V1 ×2  1920×1080→4K",
+                StageConfig::Upscale {
+                    model: ModelRef {
+                        id: "liveaction-v1".into(),
+                        path: Some(film.clone()),
+                        native_scale: Some(2),
+                    },
+                    scale: 2,
+                    denoise: None,
+                    ai_strength: None,
+                },
+                (1920, 1080),
+                6,
+            ),
+            (
                 "General v3 ×2       1920×1080→4K",
                 StageConfig::Upscale {
                     model: m("realesr-general-x4v3"),
                     scale: 2,
                     denoise: Some(0.5),
+                    ai_strength: None,
                 },
                 (1920, 1080),
                 4,
@@ -125,6 +154,7 @@ fn main() {
                     model: m("realesr-general-x4v3"),
                     scale: 4,
                     denoise: Some(0.5),
+                    ai_strength: None,
                 },
                 (960, 540),
                 4,
@@ -207,7 +237,11 @@ fn main() {
                 4,
             ),
         ];
+        let only = std::env::var("FS_BENCH").unwrap_or_default();
         for (label, stage, (w, h), iters) in cases {
+            if !label.contains(&only) {
+                continue;
+            }
             let interp = matches!(stage, StageConfig::Interpolate { .. });
             let mut b = match NcnnBackend::new(&plan(stage, &models), dev.clone(), 8) {
                 Ok(b) => b,
@@ -216,6 +250,9 @@ fn main() {
                     continue;
                 }
             };
+            // The same frame again and again: without this, unchanged tiles
+            // would be taken from the last one instead of computed.
+            b.set_reuse(false);
             let tile = std::env::var("FS_TILE")
                 .ok()
                 .and_then(|t| t.parse().ok())
@@ -261,6 +298,7 @@ fn main() {
                     model: m("realesr-animevideov3"),
                     scale: 2,
                     denoise: None,
+                    ai_strength: None,
                 },
             ),
             (
@@ -273,6 +311,7 @@ fn main() {
         ] {
             let mut b =
                 NcnnBackend::new(&plan(stage, &models), cpu.clone(), threads).expect("cpu load");
+            b.set_reuse(false);
             let a = frame(640, 360, 0);
             let tile = std::env::var("FS_TILE")
                 .ok()
