@@ -1,6 +1,6 @@
 //! Filesystem layout of an installed app.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
@@ -30,6 +30,19 @@ fn sidecar(name: &str) -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
+    sidecar_in(&dir, name)
+}
+
+/// On Linux that is /usr/bin for the .deb and .rpm, where `ffmpeg` is the
+/// distribution's own, so ours carry the app's name. A build that installs the
+/// sidecars itself, such as the Flatpak, may use their plain names.
+fn sidecar_in(dir: &Path, name: &str) -> PathBuf {
+    if cfg!(target_os = "linux") {
+        let ours = dir.join(format!("framescale-{}", name.trim_start_matches("fs-")));
+        if ours.exists() {
+            return ours;
+        }
+    }
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
@@ -52,5 +65,29 @@ impl Paths {
             thumbs: cache.join("thumbs"),
             tile_cache: cache.join("tile-tuning.json"),
         })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_sidecars_carry_the_apps_name() {
+        let dir = std::env::temp_dir().join(format!("fs-sidecars-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for f in ["ffmpeg", "fs-worker"] {
+            std::fs::write(dir.join(f), b"").expect("plain");
+        }
+        // The Flatpak's plain names.
+        assert_eq!(sidecar_in(&dir, "ffmpeg"), dir.join("ffmpeg"));
+        assert_eq!(sidecar_in(&dir, "fs-worker"), dir.join("fs-worker"));
+        // A package: never the distribution's FFmpeg next to ours.
+        for f in ["framescale-ffmpeg", "framescale-worker"] {
+            std::fs::write(dir.join(f), b"").expect("ours");
+        }
+        assert_eq!(sidecar_in(&dir, "ffmpeg"), dir.join("framescale-ffmpeg"));
+        assert_eq!(sidecar_in(&dir, "fs-worker"), dir.join("framescale-worker"));
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 }

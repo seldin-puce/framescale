@@ -239,12 +239,16 @@ chmod +x FrameScale*.AppImage && ./FrameScale*.AppImage
 # Debian / Ubuntu
 sudo apt install ./FrameScale*.deb
 
-# Fedora / openSUSE
+# Fedora
 sudo dnf install ./FrameScale*.rpm
+
+# openSUSE (the package isn't signed)
+sudo zypper install --allow-unsigned-rpm ./FrameScale*.rpm
 ```
 
-The `.deb` and `.rpm` can't be installed next to your distribution's own
-`ffmpeg` package yet. If you have that, use the AppImage.
+Up to version 0.2.6, the `.deb` and `.rpm` can't be installed next to your
+distribution's own `ffmpeg` package, and the `.rpm` not at all on openSUSE. Use
+the one-line install there.
 
 FrameScale needs a Vulkan driver: Mesa (`mesa-vulkan-drivers`) for AMD and
 Intel, or NVIDIA's proprietary driver.
@@ -350,7 +354,7 @@ those are missing. To run them, set:
 
 | Variable | Points to |
 |---|---|
-| `FS_FFMPEG`, `FS_FFPROBE` | `apps/desktop/src-tauri/binaries/ffmpeg-<triple>` / `ffprobe-<triple>` |
+| `FS_FFMPEG`, `FS_FFPROBE` | `apps/desktop/src-tauri/binaries/ffmpeg-<triple>` / `ffprobe-<triple>` (on Linux `framescale-ffmpeg-…` / `framescale-ffprobe-…`) |
 | `FS_WORKER` | `target/debug/fs-worker` |
 | `FS_FACE_IMAGE` | a photo with one frontal face (Face Fix check) |
 

@@ -6,6 +6,11 @@
       "rpm",
       "appimage"
     ],
+    "externalBin": [
+      "binaries/framescale-ffmpeg",
+      "binaries/framescale-ffprobe",
+      "binaries/framescale-worker"
+    ],
     "linux": {
       "deb": {
         "depends": [
@@ -16,7 +21,7 @@
       },
       "rpm": {
         "depends": [
-          "vulkan-loader"
+          "libvulkan.so.1()(64bit)"
         ],
         "desktopTemplate": "./linux.desktop"
       },

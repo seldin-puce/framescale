@@ -41,8 +41,16 @@ pub fn run(m: &Manifest, triple: &str, stub: bool) -> Result<()> {
     Ok(())
 }
 
+/// On Linux the .deb and .rpm install the sidecars into /usr/bin, where
+/// `ffmpeg` belongs to the distribution's own package, so ours carry the
+/// app's name there (`externalBin` in tauri.linux.conf.json).
 pub fn sidecar_path(name: &str, triple: &str) -> PathBuf {
     let suffix = util::exe_suffix(triple);
+    let name = if triple.contains("linux") {
+        format!("framescale-{}", name.trim_start_matches("fs-"))
+    } else {
+        name.to_owned()
+    };
     util::tauri_dir()
         .join("binaries")
         .join(format!("{name}-{triple}{suffix}"))

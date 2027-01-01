@@ -26,10 +26,13 @@ Tauri resolves `bundle.externalBin` entries by target triple:
 
 ```
 apps/desktop/src-tauri/binaries/
-  ffmpeg-x86_64-unknown-linux-gnu        ffmpeg-x86_64-pc-windows-msvc.exe
-  ffprobe-…                              fs-worker-…
+  ffmpeg-x86_64-pc-windows-msvc.exe      framescale-ffmpeg-x86_64-unknown-linux-gnu
+  ffprobe-…                              framescale-ffprobe-…
+  fs-worker-…                            framescale-worker-…
   ffmpeg-aarch64-apple-darwin            ffmpeg-universal-apple-darwin   (lipo, only for universal builds)
 ```
+
+On Linux they have the app's name (`tauri.linux.conf.json`), because the `.deb` and `.rpm` install them into `/usr/bin`, and `/usr/bin/ffmpeg` belongs to the distribution's own package. A Linux build that provides its own sidecars, such as the Flatpak, can also use the plain names, both here and next to the installed app.
 
 `cargo xtask sidecars --target <triple>` produces these files:
 

@@ -86,7 +86,15 @@ window() { # wait until the app's window is on screen
   timeout 15 "$APP" >/tmp/app.log 2>&1 || true
   fail "no window after 45 seconds ($1)"
 }
-stop() { pkill -u tester -x framescale || true; for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u tester -x framescale >/dev/null || return 0; sleep 0.5; done; fail "the app doesn't stop"; }
+stop() { # only the app, as closing it does. The process that serves the AppImage's files has the same name, and ends by itself.
+  local pid
+  for pid in $(pgrep -u tester -x framescale); do
+    [[ "$(readlink "/proc/$pid/exe")" != */.mount_*/usr/bin/framescale ]] || kill "$pid"
+  done
+  for _ in $(seq 1 40); do pgrep -u tester -x framescale >/dev/null || return 0; sleep 0.5; done
+  pgrep -a -u tester || true
+  fail "the app, or a helper program it started, is still running after 20 seconds"
+}
 
 bash </install.sh || fail "the installer failed"
 window "installed, and the window opens"
@@ -106,7 +114,9 @@ echo "ok: a second run updates it and leaves the running app alone"
 stop
 bash -c "$(sed -n 's/^Exec=//p' "$MENU")" >/tmp/app.log 2>&1 &
 window "started from the menu entry"
+for _ in $(seq 1 60); do ! grep -q 'usable encoders.*libx264' /tmp/app.log || break; sleep 0.5; done
+grep -q 'usable encoders.*libx264' /tmp/app.log || fail "the app can't run its FFmpeg"
+echo "ok: the app runs its FFmpeg"
 stop
-for _ in $(seq 1 20); do pgrep -u tester '^(fs-worker|ffmpeg|ffprobe)' >/dev/null || break; sleep 0.5; done
-! pgrep -a -u tester '^(fs-worker|ffmpeg|ffprobe)' || fail "helper programs still running 10 seconds after the app"
+! pgrep -a -u tester '^(framescale-|fs-worker|ffmpeg|ffprobe)' || fail "helper programs left running"
 echo "all good on $(. /etc/os-release; echo "$PRETTY_NAME")"

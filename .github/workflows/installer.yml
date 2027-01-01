@@ -4,14 +4,14 @@ name: Installer
 # and Linux systems against the latest release, the way users run it, checks
 # where the app lands, and launches it to check its window comes on screen.
 #
-# Before publishing a release, run the macOS window check on its draft instead:
+# Before publishing a release, check its draft's macOS app and Linux files:
 #   gh workflow run installer.yml -f tag=vX.Y.Z
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Check this draft release's Apple Silicon build instead of the published one"
+        description: "Check this draft release's Apple Silicon build and Linux files instead of the published ones"
         required: false
         default: ""
   push:
@@ -112,3 +112,40 @@ jobs:
           name: window-diag-draft-${{ matrix.os }}
           path: ${{ runner.temp }}/window-diag
           if-no-files-found: ignore
+
+  # The same for its Linux files: the packages have to install next to the
+  # distribution's own FFmpeg, and the AppImage has to install and open. One
+  # failure doesn't hide the others.
+  draft-linux:
+    if: inputs.tag != ''
+    permissions:
+      contents: write # draft releases are only visible with write access
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the draft's Linux files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.deb' -p '*.rpm' -p '*.AppImage' -D "$RUNNER_TEMP/linux"
+      - name: The .deb installs next to Ubuntu's FFmpeg, and finds its own
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg xvfb
+          sudo apt-get install -y -qq "$RUNNER_TEMP"/linux/*.deb
+          dpkg -S /usr/bin/ffmpeg /usr/bin/framescale-ffmpeg
+          timeout 30 xvfb-run -a dbus-run-session framescale > app.log 2>&1 || true
+          grep 'usable encoders.*libx264' app.log || { cat app.log; exit 1; }
+      - name: The .rpm installs next to Fedora's FFmpeg
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/linux:/files:ro" fedora:latest bash -c '
+            dnf install -y -q /usr/bin/ffmpeg && dnf install -y -q /files/*.rpm && rpm -qf /usr/bin/ffmpeg /usr/bin/framescale-ffmpeg'
+      - name: The .rpm installs next to openSUSE's FFmpeg
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/linux:/files:ro" opensuse/tumbleweed:latest bash -c '
+            zypper -nq install /usr/bin/ffmpeg && zypper -nq install --allow-unsigned-rpm /files/*.rpm && rpm -qf /usr/bin/ffmpeg /usr/bin/framescale-ffmpeg'
+      - name: The AppImage installs and opens
+        if: ${{ !cancelled() }}
+        run: APPIMAGE=$(ls "$RUNNER_TEMP"/linux/*.AppImage) scripts/linux-install-check.sh ubuntu:24.04
